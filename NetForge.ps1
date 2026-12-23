@@ -318,6 +318,8 @@ $script:AccessibilityNames = @{
     btnResetTCP = "Reset TCP IP stack"
     btnNetworkReset = "Full network reset"
     btnRestoreFirewallBackup = "Restore firewall backup"
+    btnConfirmImport = "Import the profiles in the preview"
+    btnCancelImport = "Cancel the profile import"
     txtPingTarget = "Network diagnostic target"
     btnPing = "Run ping"
     btnTraceroute = "Run traceroute"
@@ -1539,6 +1541,7 @@ function Apply-Localization {
             <RowDefinition Height="Auto"/>
             <RowDefinition Height="*"/>
             <RowDefinition Height="Auto"/>
+            <RowDefinition Height="Auto"/>
         </Grid.RowDefinitions>
 
         <!-- Header -->
@@ -1565,7 +1568,7 @@ function Apply-Localization {
                     </StackPanel>
                     <CheckBox x:Name="chkCompactMode" Content="Compact" Style="{StaticResource ModernCheckBox}" VerticalAlignment="Center" Margin="0,0,12,0"/>
                     <Button x:Name="btnRefresh" Content="Refresh Adapters" Style="{StaticResource ModernButton}" Margin="0,0,8,0"/>
-                    <Button x:Name="btnExport" Content="Export All" Style="{StaticResource ModernButton}" Margin="0,0,8,0"/>
+                    <Button x:Name="btnExport" Content="Export All" Style="{StaticResource ModernButton}" Margin="0,0,8,0" ToolTip="Save every profile. The file type picks a full backup or a shareable copy without private details."/>
                     <Button x:Name="btnImport" Content="Import" Style="{StaticResource ModernButton}"/>
                 </StackPanel>
             </Grid>
@@ -3044,15 +3047,24 @@ function Apply-Localization {
             </Grid>
         </Grid>
 
+        <!-- Import Preview -->
+        <Border x:Name="pnlImportPreview" Grid.Row="3" Background="{DynamicResource BgTertiaryBrush}" BorderBrush="{DynamicResource AccentBlueBrush}" BorderThickness="0,1,0,0" Padding="16,10" Visibility="Collapsed">
+            <DockPanel>
+                <Button x:Name="btnCancelImport" DockPanel.Dock="Right" Content="Cancel" Style="{StaticResource ModernButton}" Margin="8,0,0,0"/>
+                <Button x:Name="btnConfirmImport" DockPanel.Dock="Right" Content="Import" Style="{StaticResource PrimaryButton}" Margin="16,0,0,0"/>
+                <TextBlock x:Name="txtImportPreview" FontSize="12" Foreground="{DynamicResource TextPrimaryBrush}" TextWrapping="Wrap" VerticalAlignment="Center"/>
+            </DockPanel>
+        </Border>
+
         <!-- Status Bar -->
-        <Border Grid.Row="3" Background="{DynamicResource BgSecondaryBrush}" BorderBrush="{DynamicResource BorderBrush}" BorderThickness="0,1,0,0" Padding="16,10">
+        <Border Grid.Row="4" Background="{DynamicResource BgSecondaryBrush}" BorderBrush="{DynamicResource BorderBrush}" BorderThickness="0,1,0,0" Padding="16,10">
             <Grid>
                 <Grid.ColumnDefinitions>
                     <ColumnDefinition Width="*"/>
                     <ColumnDefinition Width="Auto"/>
                 </Grid.ColumnDefinitions>
 
-                <TextBlock x:Name="txtStatusBar" Grid.Column="0" Text="Ready" FontSize="12" Foreground="{DynamicResource TextSecondaryBrush}" VerticalAlignment="Center"/>
+                <TextBlock x:Name="txtStatusBar" Grid.Column="0" Text="Ready" FontSize="12" Foreground="{DynamicResource TextSecondaryBrush}" VerticalAlignment="Center" TextTrimming="CharacterEllipsis" Margin="0,0,16,0" ToolTip="{Binding Text, RelativeSource={RelativeSource Self}}"/>
                 <TextBlock x:Name="txtFooterStatus" Grid.Column="1" Text="NetForge v1.58.1 | Running as Administrator" FontSize="11" Foreground="{DynamicResource TextMutedBrush}" VerticalAlignment="Center"/>
             </Grid>
         </Border>
@@ -10023,7 +10035,7 @@ function Get-ConfigExportManifest {
         [string]$Mode = "full"
     )
 
-    $redactedFields = @('MatchGatewayMac', 'ProxyServer', 'ProxyBypassList', 'MappedDrives')
+    $redactedFields = @('Description', 'MatchSSID', 'MatchGatewayMac', 'ProxyServer', 'ProxyBypass', 'DefaultPrinterName', 'MappedDrives')
     $included = @()
     $suppressed = @()
 
@@ -10047,6 +10059,23 @@ function Get-ConfigExportManifest {
     }
 }
 
+function ConvertTo-ShareableProfile {
+    param(
+        [pscustomobject]$ProfileData,
+        [string[]]$RemovedFields
+    )
+
+    $copy = $ProfileData | Select-Object *
+    foreach ($field in $RemovedFields) {
+        $copy.$field = if ($field -eq "MappedDrives") { @() } else { "" }
+    }
+    # Without those values these switches would make the profile invalid.
+    foreach ($switchName in "AutoApply", "ConfigureProxy", "ProxyEnabled", "ConfigureDefaultPrinter", "ConfigureMappedDrives") {
+        $copy.$switchName = $false
+    }
+    return $copy
+}
+
 function Get-ProfileImportPreview {
     param(
         [pscustomobject[]]$IncomingProfiles,
@@ -10056,18 +10085,23 @@ function Get-ProfileImportPreview {
     $accepted = @()
     $conflicting = @()
     $rejected = @()
+    $existingFiles = @($ExistingProfileNames | ForEach-Object { Get-SafeProfileFileName -Name $_ })
+    $seenFiles = @()
 
-    foreach ($profile in $IncomingProfiles) {
-        $name = [string]$profile.Name
-        if ([string]::IsNullOrWhiteSpace($name)) {
-            $rejected += [pscustomobject]@{ Name = "(unnamed)"; Reason = "Missing profile name." }
-            continue
-        }
+    foreach ($incomingProfile in $IncomingProfiles) {
+        $name = ([string]$incomingProfile.Name).Trim()
+        if (-not $name) { $name = "(unnamed)" }
 
-        if ($ExistingProfileNames -contains $name) {
+        $validation = Get-ProfileValidationResult -ProfileData $incomingProfile
+        if (-not $validation.IsValid) {
+            $rejected += [pscustomobject]@{ Name = $name; Reason = $validation.Message }
+        } elseif ($seenFiles -contains $validation.SafeFileName) {
+            $rejected += [pscustomobject]@{ Name = $name; Reason = "Another profile in this file has the same name." }
+        } elseif ($existingFiles -contains $validation.SafeFileName) {
             $conflicting += [pscustomobject]@{ Name = $name; Reason = "Profile already exists." }
         } else {
-            $accepted += [pscustomobject]@{ Name = $name }
+            $seenFiles += $validation.SafeFileName
+            $accepted += [pscustomobject]@{ Name = $name; Profile = $validation.Profile; SafeFileName = $validation.SafeFileName }
         }
     }
 
@@ -10089,6 +10123,14 @@ function Format-ImportPreviewReport {
     $lines += "  Accept: $($Preview.AcceptedCount) profile(s)"
     $lines += "  Conflict: $($Preview.ConflictingCount) profile(s) already exist"
     $lines += "  Rejected: $($Preview.RejectedCount) profile(s) invalid"
+
+    if ($Preview.AcceptedCount -gt 0) {
+        $lines += ""
+        $lines += "Profiles to import:"
+        foreach ($a in $Preview.Accepted) {
+            $lines += "  - $($a.Name)"
+        }
+    }
 
     if ($Preview.ConflictingCount -gt 0) {
         $lines += ""
@@ -16154,24 +16196,44 @@ function Export-DiagnosticsBundle {
 
 function Export-AllConfiguration {
     $saveDialog = New-Object System.Windows.Forms.SaveFileDialog
-    $saveDialog.Filter = "JSON Files (*.json)|*.json"
+    $saveDialog.Filter = "Full backup (*.json)|*.json|Shareable, without private details (*.json)|*.json"
     $saveDialog.FileName = "NetForge_Export_$(Get-Date -Format 'yyyyMMdd_HHmmss').json"
     $saveDialog.Title = "Export Configuration"
 
     if ($saveDialog.ShowDialog() -eq [System.Windows.Forms.DialogResult]::OK) {
-        try {
-            $export = @{
-                ExportDate = (Get-Date).ToString("o")
-                Version = $script:AppVersion
-                Profiles = Get-Profiles
-                DnsPresets = $script:DnsPresets
-            }
+        Export-ConfigurationFile -Path $saveDialog.FileName -Mode $(if ($saveDialog.FilterIndex -eq 2) { "shareable" } else { "full" })
+    }
+}
 
-            $export | ConvertTo-Json -Depth 10 | Set-Content -Path $saveDialog.FileName -Encoding UTF8
-            Update-Status "Configuration exported to $($saveDialog.FileName)" -Type Success
-        } catch {
-            Update-Status "Export failed: $($_.Exception.Message)" -Type Error
+function Export-ConfigurationFile {
+    param(
+        [string]$Path,
+        [ValidateSet("full", "shareable")][string]$Mode = "full"
+    )
+
+    try {
+        $profiles = @(Get-Profiles)
+        $manifest = Get-ConfigExportManifest -Profiles $profiles -Mode $Mode
+        if ($Mode -eq "shareable") {
+            $profiles = @($profiles | ForEach-Object { ConvertTo-ShareableProfile -ProfileData $_ -RemovedFields $manifest.SuppressedFields })
         }
+
+        $export = [ordered]@{
+            ExportDate = (Get-Date).ToString("o")
+            Version = $script:AppVersion
+            Manifest = $manifest
+            Profiles = $profiles
+            DnsPresets = $script:DnsPresets
+        }
+        $export | ConvertTo-Json -Depth 10 | Set-Content -LiteralPath $Path -Encoding UTF8 -ErrorAction Stop
+
+        if ($Mode -eq "shareable") {
+            Update-Status "Shareable copy saved to $Path. It still has the profile names, IP addresses and DNS servers." -Type Success
+        } else {
+            Update-Status "Configuration exported to $Path" -Type Success
+        }
+    } catch {
+        Update-Status "Export failed: $($_.Exception.Message)" -Type Error
     }
 }
 
@@ -16181,84 +16243,69 @@ function Import-Configuration {
     $openDialog.Title = "Import Configuration"
 
     if ($openDialog.ShowDialog() -eq [System.Windows.Forms.DialogResult]::OK) {
-        try {
-            $importRecords = Get-ProfileImportRecords -Path $openDialog.FileName
-            $incomingProfiles = @($importRecords.Profiles)
-
-            $existingNames = @{}
-            if (Test-Path -LiteralPath $script:ProfilesPath) {
-                Get-ChildItem -Path $script:ProfilesPath -Filter "*.json" | ForEach-Object {
-                    $existingNames[$_.Name.ToLowerInvariant()] = $true
-                }
-            }
-
-            $seenNames = @{}
-            $accepted = @()
-            $rejected = @()
-            $index = 0
-
-            foreach ($incomingProfile in $incomingProfiles) {
-                $index++
-                $validation = Get-ProfileValidationResult -ProfileData $incomingProfile
-                if (-not $validation.IsValid) {
-                    $rejected += "Row $index rejected: $($validation.Message)"
-                    continue
-                }
-
-                $safeKey = $validation.SafeFileName.ToLowerInvariant()
-                if ($seenNames.ContainsKey($safeKey)) {
-                    $rejected += "Row $index '$($validation.Profile.Name)' rejected: duplicate name inside import."
-                    continue
-                }
-                if ($existingNames.ContainsKey($safeKey)) {
-                    $rejected += "Row $index '$($validation.Profile.Name)' rejected: profile already exists."
-                    continue
-                }
-
-                $seenNames[$safeKey] = $true
-                $accepted += $validation
-            }
-
-            $logLines = @(
-                "Import dry-run: $($accepted.Count) accepted, $($rejected.Count) rejected from $($importRecords.SourcePath) ($($importRecords.SourceKind))."
-            )
-            foreach ($item in $accepted) {
-                $logLines += "Accepted: $($item.Profile.Name) -> $($item.SafeFileName)"
-            }
-            if ($rejected.Count -gt 0) {
-                $logLines += "Rejected:"
-                $logLines += $rejected
-            }
-
-            if ($accepted.Count -eq 0) {
-                Write-ProfileImportLog -Lines $logLines
-                Update-Status "Import dry-run rejected all profiles; see diagnostics output" -Type Warning
-                return
-            }
-
-            foreach ($item in $accepted) {
-                $filePath = Join-Path $script:ProfilesPath $item.SafeFileName
-                Write-ProfileFileAtomic -ProfileData $item.Profile -FilePath $filePath
-            }
-
-            $logLines += "Imported $($accepted.Count) profile(s)."
-            Write-ProfileImportLog -Lines $logLines
-            Refresh-ProfileList
-            if ($rejected.Count -gt 0) {
-                Update-Status "Imported $($accepted.Count) profile(s), rejected $($rejected.Count); see diagnostics output" -Type Warning
-            } else {
-                Update-Status "Imported $($accepted.Count) profile(s) successfully" -Type Success
-            }
-        } catch {
-            Update-Status "Import failed: $($_.Exception.Message)" -Type Error
-            Write-ProfileImportLog -Lines @("Import failed:", $_.Exception.Message)
-        }
+        Show-ProfileImportPreview -Path $openDialog.FileName
     }
 }
 
-if (-not [string]::IsNullOrWhiteSpace($ApplyProfile)) {
-    Initialize-DnsPresetCatalog
-    Invoke-CliApplyProfile -ProfileName $ApplyProfile -AdapterSelector $AdapterName -Quiet:$Silent
+function Show-ProfileImportPreview {
+    param([string]$Path)
+
+    Close-ProfileImportPreview
+    try {
+        $importRecords = Get-ProfileImportRecords -Path $Path
+        $existingNames = @(Get-ChildItem -Path $script:ProfilesPath -Filter "*.json" -ErrorAction SilentlyContinue | ForEach-Object { $_.BaseName })
+        $preview = Get-ProfileImportPreview -IncomingProfiles @($importRecords.Profiles) -ExistingProfileNames $existingNames
+        Write-ProfileImportLog -Lines @("$Path ($($importRecords.SourceKind))", (Format-ImportPreviewReport -Preview $preview))
+
+        $counts = "$($preview.AcceptedCount) to import, $($preview.ConflictingCount) already here, $($preview.RejectedCount) rejected"
+        if ($preview.AcceptedCount -eq 0) {
+            Update-Status "Nothing to import from $(Split-Path -Leaf $Path): $counts. See the diagnostics output." -Type Warning
+            return
+        }
+
+        $script:PendingImport = $preview
+        $script:txtImportPreview.Text = "$(Split-Path -Leaf $Path): $counts. Names are in the diagnostics output."
+        $script:pnlImportPreview.Visibility = [System.Windows.Visibility]::Visible
+        [void]$script:btnConfirmImport.Focus()
+    } catch {
+        Update-Status "Import failed: $($_.Exception.Message)" -Type Error
+        Write-ProfileImportLog -Lines @("Import failed:", $_.Exception.Message)
+    }
+}
+
+function Close-ProfileImportPreview {
+    $script:PendingImport = $null
+    $script:pnlImportPreview.Visibility = [System.Windows.Visibility]::Collapsed
+}
+
+function Complete-ProfileImport {
+    $preview = $script:PendingImport
+    Close-ProfileImportPreview
+    if ($null -eq $preview) { return }
+
+    $imported = 0
+    $skipped = $preview.ConflictingCount + $preview.RejectedCount
+    try {
+        foreach ($item in $preview.Accepted) {
+            $filePath = Join-Path $script:ProfilesPath $item.SafeFileName
+            if (Test-Path -LiteralPath $filePath) {
+                # Saved since the preview was shown.
+                $skipped++
+                continue
+            }
+            Write-ProfileFileAtomic -ProfileData $item.Profile -FilePath $filePath
+            $imported++
+        }
+        $message = "Imported $imported profile(s)"
+        if ($skipped -gt 0) {
+            Update-Status "$message, skipped $skipped" -Type Warning
+        } else {
+            Update-Status $message -Type Success
+        }
+    } catch {
+        Update-Status "Import stopped after $imported profile(s): $($_.Exception.Message)" -Type Error
+    }
+    Refresh-ProfileList
 }
 
 # ============================================================================
@@ -16360,6 +16407,8 @@ $chkIPv6Dns.Add_Unchecked({ Show-DohConfiguration; Show-DotConfiguration })
 $btnRefresh.Add_Click({ Refresh-AdapterList })
 $btnExport.Add_Click({ Export-AllConfiguration })
 $btnImport.Add_Click({ Import-Configuration })
+$btnConfirmImport.Add_Click({ Complete-ProfileImport })
+$btnCancelImport.Add_Click({ Close-ProfileImportPreview })
 $btnEnableAdapter.Add_Click({ Enable-SelectedAdapter })
 $btnDisableAdapter.Add_Click({ Disable-SelectedAdapter })
 $btnGenerateMac.Add_Click({ Invoke-GenerateMacAddress })

@@ -98,6 +98,24 @@ Describe 'DNS, profile and IP editors' {
         $script:Run.Report.RetiredApply.Balloon | Should -Match '80\.80\.80\.80 is no longer Freenom World'
     }
 
+    It 'exports a full backup, or a copy without private details' {
+        $seen = $script:Run.Report.ExportImport
+        $seen.Full | Should -Match 'proxy01:8080'
+        $seen.Shareable | Should -Not -Match '00.?11.?22|proxy01|intranet'
+        ($seen.Shareable | ConvertFrom-Json).Profiles.Name | Should -Be 'Site A'
+    }
+
+    It 'shows what an import will do and saves nothing until Import is clicked' {
+        $seen = $script:Run.Report.ExportImport
+        $seen.PreviewVisible | Should -Be 'Visible'
+        $seen.PreviewText | Should -Match '^incoming\.json: 1 to import, 1 already here, 1 rejected\.'
+        $seen.FilesBefore | Should -Be 'Site_A.json'
+        $seen.FilesCancelled | Should -Be 'Site_A.json'
+        $seen.FilesAfter | Should -Be 'Site_A.json, Site_B.json'
+        $seen.PreviewAfter | Should -Be 'Collapsed'
+        $seen.Status | Should -Be 'Imported 1 profile(s), skipped 2'
+    }
+
     It 'reads the DHCP setting of a disabled adapter in the details panel' {
         $script:Run.Report.DetailsDhcpTrue.Shown | Should -Be 'Yes'
         $script:Run.Report.DetailsDhcpFalse.Shown | Should -Be 'No'
@@ -179,7 +197,7 @@ Describe 'Late results, worker errors and closing' {
         $seen.Selected | Should -Be 'Office'
         $seen.Address | Should -Be '10.20.30.4'
         $seen.Status | Should -Be 'Disconnected'
-        $seen.StatusBar | Should -Not -Match '^Found'
+        $seen.StatusBar | Should -Not -Match 'Found 3'
         $seen.AutoApply | Should -BeNullOrEmpty
     }
 

@@ -101,6 +101,8 @@
 - Quick-apply profiles to any adapter
 - System tray profile switching against the selected or first active adapter
 - Import/export profiles as JSON or PNG QR codes, plus import Windows WLAN profile XML from `netsh wlan export profile`
+- Export a full backup, or a shareable copy that leaves out descriptions, auto-apply rules, proxy, printer and mapped drive details (names, IP addresses and DNS servers stay in)
+- See how many profiles an import will add, skip and reject before anything is saved
 - CLI profile apply for scripts with `-ApplyProfile`, optional `-AdapterName`, and `-Silent`
 - Remote Desktop launch workflow that applies a profile first and reverts the previous network state when RDP exits
 - Optional Discord webhook notification after successful profile applies for fleet visibility

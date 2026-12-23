@@ -25,6 +25,7 @@
     "button.deleteProfile": "Delete Profile",
     "button.disableAdapter": "Disable Adapter",
     "button.disconnect": "Disconnect",
+    "button.cancel": "Cancel",
     "button.checkRelease": "Check Release",
     "button.dnsLookup": "Lookup",
     "button.enableAdapter": "Enable Adapter",

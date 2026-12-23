@@ -125,3 +125,36 @@ function Get-TrayApplyAdapter { return $script:EditorAdapter }
 function Show-TrayBalloon { param($Title, $Message, $Icon) $script:LastBalloon = "$Title|$Message" }
 Invoke-TrayProfile -ProfileData ([pscustomobject]@{ Name = 'Old site'; UseDHCP = $true; UseDHCPForDNS = $false; PrimaryDNS = '80.80.80.80'; SecondaryDNS = '' })
 Add-TestResult -Name 'RetiredApply' -Data @{ Status = $script:txtStatusBar.Text; Balloon = $script:LastBalloon }
+
+# --- Export both kinds of file, then preview and import one with a new, a known and a broken profile ---
+$exchangePath = Split-Path -Parent $env:NETFORGE_TEST_REPORT
+$fullPath = Join-Path $exchangePath 'full [1].json'
+$sharePath = Join-Path $exchangePath 'share.json'
+$siteProfile = [pscustomobject]@{ Name = 'Site A'; Description = 'Behind proxy01'; AutoApply = $true; MatchGatewayMac = '00-11-22-33-44-55'; ConfigureProxy = $true; ProxyEnabled = $true; ProxyServer = 'proxy01:8080'; ProxyBypass = 'intranet.local' }
+Write-ProfileFileAtomic -ProfileData (Get-ProfileValidationResult -ProfileData $siteProfile).Profile -FilePath (Join-Path $script:ProfilesPath 'Site_A.json')
+Export-ConfigurationFile -Path $fullPath
+Export-ConfigurationFile -Path $sharePath -Mode shareable
+
+$importPath = Join-Path $exchangePath 'incoming.json'
+$incoming = Get-Content -LiteralPath $sharePath -Raw | ConvertFrom-Json
+$incoming.Profiles = @($incoming.Profiles) + @([pscustomobject]@{ Name = 'Site B' }, [pscustomobject]@{ Name = 'Site C'; UseDHCP = $false; IPAddress = 'x' })
+[System.IO.File]::WriteAllText($importPath, ($incoming | ConvertTo-Json -Depth 10))
+Show-ProfileImportPreview -Path $importPath
+$previewText = $script:txtImportPreview.Text
+$previewVisible = [string]$script:pnlImportPreview.Visibility
+$filesBefore = @(Get-ChildItem -LiteralPath $script:ProfilesPath -Filter '*.json').Name
+Invoke-ButtonClick $script:btnCancelImport
+$filesCancelled = @(Get-ChildItem -LiteralPath $script:ProfilesPath -Filter '*.json').Name
+Show-ProfileImportPreview -Path $importPath
+Invoke-ButtonClick $script:btnConfirmImport
+Add-TestResult -Name 'ExportImport' -Data @{
+    Full = [System.IO.File]::ReadAllText($fullPath)
+    Shareable = [System.IO.File]::ReadAllText($sharePath)
+    PreviewText = $previewText
+    PreviewVisible = $previewVisible
+    PreviewAfter = [string]$script:pnlImportPreview.Visibility
+    FilesBefore = $filesBefore -join ', '
+    FilesCancelled = $filesCancelled -join ', '
+    FilesAfter = @(Get-ChildItem -LiteralPath $script:ProfilesPath -Filter '*.json').Name -join ', '
+    Status = $script:txtStatusBar.Text
+}

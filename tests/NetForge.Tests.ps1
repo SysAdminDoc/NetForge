@@ -2453,8 +2453,60 @@ Describe 'Configuration export and import preview' {
         Import-NetForgeFunction -Name @(
             'Get-ConfigExportManifest',
             'Get-ProfileImportPreview',
-            'Format-ImportPreviewReport'
+            'Format-ImportPreviewReport',
+            'ConvertTo-ShareableProfile',
+            'Get-SafeProfileFileName',
+            'Test-ValidIP',
+            'Test-ValidIPv4Address',
+            'Test-ValidIPv4PrefixLength',
+            'Test-ValidProxyServer',
+            'Test-ValidProxyBypass',
+            'ConvertTo-CleanMacAddress',
+            'Test-ValidMacAddress',
+            'Get-ProfileProperty',
+            'ConvertTo-ProfileBoolean',
+            'ConvertFrom-MappedDriveText',
+            'Normalize-MappedDriveList',
+            'Get-ProfileValidationResult'
         )
+        $script:ProfileSchemaVersion = 3
+    }
+
+    It 'takes every private value out of a shareable profile and keeps it importable' {
+        $drives = @([pscustomobject]@{ DriveLetter = 'Z:'; RemotePath = '\\files01\scans'; Persistent = $true })
+        $private = [pscustomobject]@{
+            Name = 'Plant'; Description = 'SSID: PlantWifi.'; AutoApply = $true; MatchSSID = 'PlantWifi'; MatchGatewayMac = '00-11-22-33-44-55'
+            UseDHCP = $false; IPAddress = '10.1.2.3'; PrefixLength = '24'; UseDHCPForDNS = $true
+            ConfigureProxy = $true; ProxyEnabled = $true; ProxyServer = 'proxy01:8080'; ProxyBypass = 'intranet.local'
+            ConfigureDefaultPrinter = $true; DefaultPrinterName = '\\print01\front'; ConfigureMappedDrives = $true; MappedDrives = $drives
+        }
+        $before = Get-ProfileValidationResult -ProfileData $private
+        $before.Message | Should -BeNullOrEmpty
+        $manifest = Get-ConfigExportManifest -Profiles @($before.Profile) -Mode 'shareable'
+
+        $json = ConvertTo-ShareableProfile -ProfileData $before.Profile -RemovedFields $manifest.SuppressedFields | ConvertTo-Json -Depth 5
+        $after = Get-ProfileValidationResult -ProfileData ($json | ConvertFrom-Json)
+
+        $json | Should -Not -Match 'PlantWifi|00.?11.?22|proxy01|intranet|print01|files01'
+        $after.IsValid | Should -BeTrue
+        $after.Profile.IPAddress | Should -Be '10.1.2.3'
+        $before.Profile.ProxyServer | Should -Be 'proxy01:8080'
+    }
+
+    It 'rejects a profile that is invalid or named twice, with the reason' {
+        $incoming = @(
+            [pscustomobject]@{ Name = 'Lab 1' },
+            [pscustomobject]@{ Name = 'Lab_1' },
+            [pscustomobject]@{ Name = 'Broken'; UseDHCP = $false; IPAddress = '300.1.1.1' },
+            [pscustomobject]@{ Name = 'Front desk' }
+        )
+
+        $preview = Get-ProfileImportPreview -IncomingProfiles $incoming -ExistingProfileNames @('Front_desk')
+
+        $preview.Accepted.Name | Should -Be 'Lab 1'
+        $preview.Conflicting.Name | Should -Be 'Front desk'
+        $preview.Rejected.Name | Should -Be @('Lab_1', 'Broken')
+        $preview.Rejected[1].Reason | Should -Match 'valid IPv4 address'
     }
 
     It 'builds a full export manifest with no suppressed fields' {

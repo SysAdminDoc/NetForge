@@ -28,13 +28,6 @@ From the 2026-12-23 research pass. Findings, labels and sources are in RESEARCH.
   Acceptance: After a forced close, reopening NetForge offers the last 10 snapshots per adapter. With "Revert in 60 seconds" on, a change the user doesn't keep is undone at 60 seconds, including after the window is closed.
   Complexity: M
 
-- [ ] P1 — Connect export privacy and import preview to the Export and Import buttons
-  Why: v1.53.0 announced both, but nothing calls the code, and `Export-AllConfiguration` (15877) writes every profile unredacted.
-  Evidence: `Get-ConfigExportManifest` (9841), `Get-ProfileImportPreview` (9871) and `Format-ImportPreviewReport` (9905) have no callers. The manifest lists `ProxyBypassList`, a field that doesn't exist. The real one is `ProxyBypass`.
-  Touches: those three functions, `Export-AllConfiguration`, the import handler, the Settings tab.
-  Acceptance: Export offers Full backup and Shareable. A shareable file holds no gateway MAC, proxy server, proxy bypass or drive path. Import shows accepted, conflicting and rejected counts before it writes anything.
-  Complexity: M
-
 - [ ] P1 — Match auto-apply rules on network identity, with an order and a cooldown
   Why: An SSID alone is a weak key, two matching profiles have no defined order, and v1.53.0's Network List Manager match was never wired in.
   Evidence: `Test-NetworkListManagerMatch` (11980) has no caller. `Test-ProfileAutoApplyMatch` (12064) uses SSID or gateway MAC only. `Get-CurrentNetworkSignature` (12008) takes the first adapter that is up. https://github.com/rana-gmbh/NetFluss, https://learn.microsoft.com/en-us/windows/win32/api/netlistmgr/nn-netlistmgr-inetwork
