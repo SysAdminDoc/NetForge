@@ -82,6 +82,27 @@ Describe 'DNS, profile and IP editors' {
         $seen.Message | Should -Match '116\.202\.176\.26'
     }
 
+    It 'refuses the same server typed in or saved in a profile' {
+        $seen = $script:Run.Report.EncryptedElsewhere
+        $seen.CustomCanApply | Should -BeFalse
+        $seen.ProfileCanApply | Should -BeFalse
+        $seen.ProfileMessage | Should -Match "^Profile 'Lab' can't be applied yet.*Not registered yet: 116\.202\.176\.26\.$"
+    }
+
+    It 'gives the UDP fallback choice back with the next ordinary preset' {
+        $script:Run.Report.EncryptedElsewhere.FallbackAfterwards | Should -BeTrue
+    }
+
+    It 'warns after applying a profile with a retired DNS address, in the tray too' {
+        $script:Run.Report.RetiredApply.Status | Should -Match "^Profile 'Old site' applied\. 80\.80\.80\.80 is no longer Freenom World"
+        $script:Run.Report.RetiredApply.Balloon | Should -Match '80\.80\.80\.80 is no longer Freenom World'
+    }
+
+    It 'reads the DHCP setting of a disabled adapter in the details panel' {
+        $script:Run.Report.DetailsDhcpTrue.Shown | Should -Be 'Yes'
+        $script:Run.Report.DetailsDhcpFalse.Shown | Should -Be 'No'
+    }
+
     It 'warns when the selected profile uses a retired DNS address' {
         $script:Run.Report.RetiredDns.Visible | Should -BeTrue
         $script:Run.Report.RetiredDns.Warning | Should -Match '^80\.80\.80\.80 is no longer Freenom World'
@@ -137,6 +158,14 @@ Describe 'Late results, worker errors and closing' {
         $script:Run.Report.Overtaken.Status | Should -BeLike 'Traceroute complete*'
     }
 
+    It 'lets no late result replace a newer lookup, and shows the trace again when it stops' {
+        $seen = $script:Run.Report.LateTools
+        $seen.TraceStarted | Should -BeTrue
+        $seen.AllDone | Should -BeTrue
+        $seen.Overwrites | Should -BeNullOrEmpty
+        $seen.AfterStop | Should -Match '(?s)Cycle: [2-9].*127\.0\.0\.1'
+    }
+
     It 'subscribes to network changes when an earlier run left its subscriptions behind' {
         $script:Run.Report.Resubscribe.Subscribed | Should -BeTrue
         $script:Run.Report.Resubscribe.Subscribers | Should -Be 2
@@ -151,8 +180,9 @@ Describe 'Late results, worker errors and closing' {
         $script:Run.Report.Closing.Adapter | Should -Be 'disabled, enabled'
     }
 
-    It 'leaves no process behind when the window closes during a stalled speed test' {
+    It 'leaves no process behind when the window closes during a stalled speed test and public IP lookup' {
         $script:Run.Report.Closing.SpeedTestConnected | Should -BeTrue
+        $script:Run.Report.Closing.LookupConnected | Should -BeTrue
         ($script:Run.EndedAt - [long]$script:Run.Report.Closing.ClosedAt) / 1e7 | Should -BeLessThan 8
     }
 }

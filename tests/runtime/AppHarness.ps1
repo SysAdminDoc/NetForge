@@ -1,6 +1,6 @@
 # Runs the real NetForge.ps1 in a child Windows PowerShell with its window never shown.
 # The copy differs from the shipped script in three places: the elevation block is gone,
-# Stubs.ps1 loads after the functions, and a driver script runs where the window would be shown.
+# Stubs.ps1 loads after the functions, and a driver script runs in place of the window's own loop.
 
 function New-AppUnderTest {
     param(
@@ -18,7 +18,8 @@ function New-AppUnderTest {
     }
     $eventStart = $ast.EndBlock.Statements | Where-Object { $_.Extent.Text.StartsWith('$cmbUiTheme.Add_SelectionChanged') }
     $showWindow = $ast.EndBlock.Statements | Where-Object { $_.Extent.Text -eq '$window.Show()' }
-    foreach ($found in @($elevation), @($eventStart), @($showWindow)) {
+    $windowLoop = $ast.EndBlock.Statements | Where-Object { $_.Extent.Text -eq '[System.Windows.Threading.Dispatcher]::PushFrame($script:WindowLoop)' }
+    foreach ($found in @($elevation), @($eventStart), @($showWindow), @($windowLoop)) {
         if ($found.Count -ne 1) { throw "NetForge.ps1 no longer has the shape the runtime harness expects." }
     }
 
@@ -28,7 +29,8 @@ function New-AppUnderTest {
     [void]$builder.Append($source.Substring($elevation.Extent.EndOffset, $eventStart.Extent.StartOffset - $elevation.Extent.EndOffset))
     [void]$builder.Append(". '$($stubPath.Replace("'", "''"))'`n")
     [void]$builder.Append($source.Substring($eventStart.Extent.StartOffset, $showWindow.Extent.StartOffset - $eventStart.Extent.StartOffset))
-    [void]$builder.Append(". '$($DriverPath.Replace("'", "''"))'`n")
+    [void]$builder.Append(". '$($DriverPath.Replace("'", "''"))'")
+    [void]$builder.Append($source.Substring($windowLoop.Extent.EndOffset))
 
     New-Item -Path $WorkPath -ItemType Directory -Force | Out-Null
     $appPath = Join-Path $WorkPath 'NetForge.ps1'

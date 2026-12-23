@@ -15,15 +15,15 @@ All notable changes to NetForge will be documented in this file.
 - Fixed: A disabled adapter shows its real DHCP or static setting.
 - Fixed: After an apply or a restore, the adapter is read again once. It used to repeat every half second and overwrite what you were typing.
 - Removed: DNS presets that no longer work: Freenom World, Alternate DNS, Mullvad DNS, FreeDNS and puntCAT. The Freenom addresses still answer but now belong to a different company.
-- Added: A warning in the profile editor when a saved profile uses one of those addresses.
-- Fixed: UncensoredDNS and LibreDNS only offer encrypted DNS, so their presets now fill in the DoH and DoT details and can't be applied until DoH is registered without a plain DNS fallback.
+- Added: A warning in the profile editor when a saved profile uses one of those addresses, and again when you apply it from the window, the tray or the command line.
+- Fixed: UncensoredDNS and LibreDNS only offer encrypted DNS, so their presets now fill in the DoH and DoT details and can't be applied until DoH is registered without a plain DNS fallback. Typing the address yourself or using it in a profile gets the same check.
 - Fixed: The DNS catalog loads from a copy downloaded from GitHub. Its hash only matched files with Windows line endings, so downloads quietly used the older built-in presets.
-- Fixed garbled accents in Spanish text and in profile names. Profile, settings, language and Wi-Fi profile files saved as plain UTF-8 now read correctly on Windows PowerShell 5.1, with or without a byte order mark.
+- Fixed garbled accents in Spanish text and in profile names. Profile, settings, language and Wi-Fi profile files saved as plain UTF-8 now read correctly on Windows PowerShell 5.1, with or without a byte order mark. Older files saved in your PC's own code page still open too.
 - Fixed NetForge closing itself when you minimized it or chose Hide Window. It now stays in the system tray and opens again from there.
 - Fixed an adapter being left disabled if you closed NetForge while a MAC address change was restarting it.
 - Fixed auto-apply matching the Wi-Fi network you just left, which could apply the old network's profile to the new one.
-- Fixed a slow ping, traceroute or RDAP lookup replacing the result of a tool you started after it.
-- A speed test against a server that stops responding now gives up after 15 seconds. Closing the window no longer waits for running scans or leaves a hidden process behind.
+- Fixed a slow ping, traceroute, RDAP lookup, port scan or reachability check replacing the result of a tool you started after it. A running MTR trace stays out of the way too, and its table comes back when you stop it.
+- Closing the window ends NetForge right away, even if a speed test or address lookup is still waiting on a server that stopped answering. It used to leave a hidden process behind.
 - Error messages from background tools now show the actual problem without PowerShell's wrapper text around it.
 - Fixed the diagnostics export. Its JSON files are always valid now, and redaction covers the proxy bypass list, mapped drive servers, profile names (file names too) and Wi-Fi networks that only appear in the logs.
 - The DNS benchmark tests every preset in the category you picked. A server that doesn't answer goes to the bottom marked "no answer" and can't be named the fastest anymore.

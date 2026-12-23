@@ -25,6 +25,28 @@ $traceShown = Wait-AppCondition -TimeoutSeconds 20 -Condition { $script:txtStatu
 [void](Wait-AppCondition -TimeoutSeconds 6 -Condition { $script:txtDiagOutput.Text -match 'TTL=' })
 Add-TestResult -Name 'Overtaken' -Data @{ TraceShown = $traceShown; Output = $script:txtDiagOutput.Text; Status = $script:txtStatusBar.Text }
 
+# A trace keeps running behind the other tools, and four tools finish after a lookup has shown its
+# result. The lookup is a stand-in, so nothing asks a real DNS server.
+function nslookup { return 'stand-in lookup' }
+Invoke-ButtonClick $script:btnMtrTrace
+$traceStarted = Wait-AppCondition -TimeoutSeconds 20 -Condition { $script:txtDiagOutput.Text -match 'Cycle: 1' }
+$script:LateResults = New-Object System.Collections.ArrayList
+Invoke-ButtonClick $script:btnPing
+Invoke-ButtonClick $script:btnReachabilityWizard
+Invoke-ButtonClick $script:btnPortScan
+Invoke-ButtonClick $script:btnNslookup
+$allDone = Wait-AppCondition -TimeoutSeconds 30 -Condition {
+    if ($script:txtDiagOutput.Text -notmatch '^stand-in lookup') { [void]$script:LateResults.Add($script:txtDiagOutput.Text) }
+    $script:MtrOutput -match 'Cycle: [2-9]' -and $script:btnReachabilityWizard.IsEnabled -and $script:btnPortScan.IsEnabled
+}
+Invoke-ButtonClick $script:btnMtrTrace
+Add-TestResult -Name 'LateTools' -Data @{
+    TraceStarted = $traceStarted
+    AllDone = $allDone
+    Overwrites = @($script:LateResults.ToArray() | Select-Object -Unique)
+    AfterStop = $script:txtDiagOutput.Text
+}
+
 # A run that ended without closing its window leaves its subscriptions in the session.
 $script:NetworkChangeTimer.Stop()
 $script:NetworkChangeSubscribed = $false
@@ -53,9 +75,13 @@ $env:PSModulePath = "$modulePath;$env:PSModulePath"
 $restarting = Invoke-AdapterRestartForMac -Adapter ([pscustomobject]@{ Name = 'NetForgeTest-None'; Status = 'Up' }) -State @{ DoneText = 'Done.'; FailedText = 'Failed'; DialogText = 'Failed'; DialogTitle = 'Failed' }
 [void](Wait-AppCondition -TimeoutSeconds 20 -Condition { Test-Path -LiteralPath $adapterLog })
 
-# A server that accepts the speed test's connection and never answers.
+# A server that accepts the connections of the speed test and the public IP lookup and never answers.
 $silentServer = New-Object System.Net.Sockets.TcpListener([System.Net.IPAddress]::Loopback, 0)
 $silentServer.Start()
+function Get-PublicIpEndpointList { return @("https://127.0.0.1:$($silentServer.LocalEndpoint.Port)/ip") }
+Update-PublicIP
+$lookupConnected = Wait-AppCondition -TimeoutSeconds 20 -Condition { $silentServer.Pending() }
+if ($lookupConnected) { $lookupClient = $silentServer.AcceptTcpClient() }
 function Resolve-SpeedTestEndpoint { param($Endpoint) return [pscustomobject]@{ Name = 'Silent'; Url = "https://127.0.0.1:$($silentServer.LocalEndpoint.Port)/down" } }
 Invoke-ButtonClick $script:btnSpeedTest
 $connected = Wait-AppCondition -TimeoutSeconds 20 -Condition { $silentServer.Pending() }
@@ -65,6 +91,7 @@ $window.Close()
 Add-TestResult -Name 'Closing' -Data @{
     Restarting = [bool]$restarting
     SpeedTestConnected = $connected
+    LookupConnected = $lookupConnected
     Adapter = @(Get-Content -LiteralPath $adapterLog) -join ', '
     CloseSeconds = $closeWatch.Elapsed.TotalSeconds
     ClosedAt = [DateTime]::UtcNow.Ticks

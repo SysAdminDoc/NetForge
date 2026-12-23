@@ -13,6 +13,22 @@ Add-TestResult -Name 'EncryptedPreset' -Data @{
     Message = $dnsTarget.Message
 }
 
+# --- The same server typed in or saved in a profile, then an ordinary preset ---
+$script:rbDnsCustom.IsChecked = $true
+$script:txtDnsPrimary.Text = '116.202.176.26'
+$script:txtDnsSecondary.Text = ''
+$customTarget = Get-DNSApplyTarget
+$profileTarget = Get-ProfileApplyTarget -ProfileData ([pscustomobject]@{ Name = 'Lab'; UseDHCP = $true; UseDHCPForDNS = $false; PrimaryDNS = '1.1.1.1'; SecondaryDNS = '116.202.176.26' })
+$script:lstDnsPresets.SelectedItem = $null
+$script:lstDnsPresets.SelectedItem = @($script:lstDnsPresets.Items | Where-Object { $_.Tag.Name -eq 'LibreDNS' })[0]
+$script:lstDnsPresets.SelectedItem = @($script:lstDnsPresets.Items | Where-Object { $_.Tag.Data.Primary -eq '9.9.9.9' })[0]
+Add-TestResult -Name 'EncryptedElsewhere' -Data @{
+    CustomCanApply = $customTarget.IsValid
+    ProfileCanApply = $profileTarget.IsValid
+    ProfileMessage = $profileTarget.Message
+    FallbackAfterwards = [bool]$script:chkDohUdpFallback.IsChecked
+}
+
 # --- Saved profile with a retired DNS address ---
 $profileCases = [ordered]@{
     RetiredDns = @{ UseDHCPForDNS = $false; PrimaryDNS = '1.1.1.1'; SecondaryDNS = '80.80.80.80' }
@@ -43,6 +59,12 @@ function New-EditorAdapter {
     if ($null -ne $RegistryDhcp) { $snapshot.CimConfig = [pscustomobject]@{ DHCPEnabled = [bool]$RegistryDhcp } }
 
     return [pscustomobject]@{ Name = 'Test adapter'; MacAddress = '00-00-5E-00-53-01'; Status = 'Up'; ifIndex = 999999; Snapshot = $snapshot }
+}
+
+foreach ($registryDhcp in $true, $false) {
+    $disabledAdapter = New-EditorAdapter -RegistryDhcp $registryDhcp
+    Update-AdapterDetails -Adapter $disabledAdapter -Snapshot $disabledAdapter.Snapshot
+    Add-TestResult -Name "DetailsDhcp$registryDhcp" -Data @{ Shown = $script:txtInfoDHCP.Text }
 }
 
 function Get-SelectedAdapter { return $script:EditorAdapter }
@@ -97,3 +119,9 @@ foreach ($caseName in $refreshCases.Keys) {
     [void](Wait-AppCondition -TimeoutSeconds 3 -Condition { $false })
     Add-TestResult -Name $caseName -Data @{ Refreshes = $script:DisplayRefreshes; Status = $script:txtStatusBar.Text }
 }
+
+# --- Applying a profile with a retired address, from the tray ---
+function Get-TrayApplyAdapter { return $script:EditorAdapter }
+function Show-TrayBalloon { param($Title, $Message, $Icon) $script:LastBalloon = "$Title|$Message" }
+Invoke-TrayProfile -ProfileData ([pscustomobject]@{ Name = 'Old site'; UseDHCP = $true; UseDHCPForDNS = $false; PrimaryDNS = '80.80.80.80'; SecondaryDNS = '' })
+Add-TestResult -Name 'RetiredApply' -Data @{ Status = $script:txtStatusBar.Text; Balloon = $script:LastBalloon }

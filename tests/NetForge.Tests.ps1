@@ -59,6 +59,7 @@ Describe 'Profile validation' {
             'Get-WlanXmlElementText',
             'ConvertFrom-WlanSsidHex',
             'ConvertFrom-WlanProfileXmlDocument',
+            'Read-TextFile',
             'Get-ProfileImportRecords',
             'Get-ProfileScheduleDayAliases',
             'Normalize-ProfileScheduleDays',
@@ -770,6 +771,7 @@ Describe 'DNS preset apply target helpers' {
             'Test-ValidIP',
             'Get-ApplyValidationResult',
             'Test-DohOnlyServer',
+            'Get-EncryptedOnlyDnsError',
             'Get-RetiredDnsWarning',
             'Get-DnsPresetApplyTarget'
         )
@@ -803,6 +805,13 @@ Describe 'DNS preset apply target helpers' {
         $target.IsValid | Should -BeTrue
         $target.Servers | Should -Be @('192.0.2.1', '2001:db8::1')
         Should -Invoke Get-DnsClientDohServerAddress -Times 2 -Exactly
+    }
+
+    It 'finds an encrypted-only server however its address is written' {
+        $presets = [ordered]@{ 'Plain DNS' = @{ Primary = '192.0.2.9' }; 'Private DNS' = $script:EncryptedPreset }
+
+        Get-EncryptedOnlyDnsError -Servers @('192.0.2.9', '2001:DB8:0::1') -Presets $presets | Should -BeLike "'Private DNS' only offers encrypted DNS.*2001:DB8:0::1."
+        Get-EncryptedOnlyDnsError -Servers @('192.0.2.9') -Presets $presets | Should -BeNullOrEmpty
     }
 
     It 'names a retired address, however it is written' {
@@ -1055,6 +1064,7 @@ Describe 'Endpoint privacy policy' {
             'Get-KnownSettingNames',
             'Test-SettingsSchema',
             'Backup-SettingsFile',
+            'Read-TextFile',
             'Get-AppSettings',
             'Save-AppSetting',
             'Complete-PendingProtectedSettingMigrations',
@@ -1397,6 +1407,7 @@ Describe 'App interface guard helpers' {
     BeforeAll {
         Import-NetForgeFunction -Name @(
             'ConvertTo-AppRoutingSafeRuleText',
+            'Read-TextFile',
             'Get-AppSettings',
             'Get-AppRoutingFirewallRuleName',
             'Get-AppRoutingPolicies',
@@ -2185,6 +2196,7 @@ Describe 'Profile storage migration' {
             'Get-KnownSettingNames',
             'Test-SettingsSchema',
             'Backup-SettingsFile',
+            'Read-TextFile',
             'Get-AppSettings',
             'Test-ProtectedAppSettingName',
             'Save-AppSetting',
@@ -2350,6 +2362,25 @@ Describe 'RDAP lookup helpers' {
         $report = Format-RdapLookupReport -QueryAddress '10.0.0.1' -RdapResponse $null
 
         $report | Should -Match 'No RDAP data'
+    }
+}
+
+Describe 'Text files from other programs' {
+    BeforeAll {
+        Import-NetForgeFunction -Name @('Read-TextFile')
+        $script:Accented = "{`"Name`":`"Caf$([char]0xE9)`"}"
+    }
+
+    It 'reads a <Kind> file' -ForEach @(
+        @{ Kind = 'UTF-8'; Encoding = (New-Object System.Text.UTF8Encoding($false)) }
+        @{ Kind = 'UTF-8 with BOM'; Encoding = (New-Object System.Text.UTF8Encoding($true)) }
+        @{ Kind = 'UTF-16'; Encoding = [System.Text.Encoding]::Unicode }
+        @{ Kind = 'code page'; Encoding = [System.Text.Encoding]::Default }
+    ) {
+        $path = Join-Path $TestDrive "$Kind.json"
+        [System.IO.File]::WriteAllText($path, $script:Accented, $Encoding)
+
+        Read-TextFile -Path $path | Should -BeExactly $script:Accented
     }
 }
 
@@ -3022,6 +3053,7 @@ Describe 'Profile apply target validation' {
             'ConvertFrom-MappedDriveText',
             'ConvertTo-MappedDriveText',
             'Normalize-MappedDriveList',
+            'Get-EncryptedOnlyDnsError',
             'Get-ProfileApplyTarget'
         )
     }

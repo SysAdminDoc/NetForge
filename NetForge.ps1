@@ -121,13 +121,13 @@ $script:MtrRunning = $false
 $script:MtrProbeRunning = $false
 $script:MtrTimer = $null
 $script:MtrPowerShell = $null
+$script:MtrOutput = ""
+$script:MtrOutputRun = 0
 $script:MtrHistory = @{}
 $script:MtrTarget = ""
 $script:MtrCycle = 0
 $script:PortScanRunning = $false
-$script:PortScanPowerShell = $null
 $script:ReachabilityWizardRunning = $false
-$script:ReachabilityWizardPowerShell = $null
 $script:PacketCaptureRunning = $false
 $script:PacketCaptureEtlPath = ""
 $script:PacketCapturePcapPath = ""
@@ -148,13 +148,12 @@ $script:WifiScanRunning = $false
 $script:WifiNetworks = @()
 $script:WifiInterfaceName = $null
 $script:DiagOutputRun = 0
-$script:SpeedTestRequest = $null
+$script:DohUdpFallbackChoice = $null
 $script:CachedWlanInterfaceOutput = $null
 $script:CachedWlanInterfaceOutputTimestamp = [datetime]::MinValue
 $script:WlanInterfaceCacheTtlSec = 60
 $script:ConnectionStatusRefreshRunning = $false
 $script:ConnectionStatusRefreshPending = $false
-$script:ConnectionStatusPowerShell = $null
 $script:MacRestartRunning = $false
 $script:MacRestartPowerShell = $null
 $script:ShowAdvancedAdapters = $false
@@ -479,6 +478,17 @@ function Get-ProtectedAppSettingName {
     return ("{0}Protected" -f $Name)
 }
 
+function Read-TextFile {
+    param([string]$Path)
+
+    # A file from another program can be UTF-8 or saved in this PC's own code page.
+    try {
+        return [System.IO.File]::ReadAllText($Path, (New-Object System.Text.UTF8Encoding($false, $true)))
+    } catch [System.Text.DecoderFallbackException] {
+        return [System.IO.File]::ReadAllText($Path, [System.Text.Encoding]::Default)
+    }
+}
+
 function Initialize-ProtectedDataApi {
     try {
         Add-Type -AssemblyName System.Security -ErrorAction Stop
@@ -575,7 +585,7 @@ function Get-AppSettingSecretValue {
 
 if (Test-Path -LiteralPath $script:SettingsFile) {
     try {
-        $settings = Get-Content -Raw -LiteralPath $script:SettingsFile -Encoding UTF8 | ConvertFrom-Json
+        $settings = Read-TextFile -Path $script:SettingsFile | ConvertFrom-Json
         if ($settings.ProfileStorePath) {
             $candidatePath = [Environment]::ExpandEnvironmentVariables(([string]$settings.ProfileStorePath).Trim())
             if ([System.IO.Path]::IsPathRooted($candidatePath)) {
@@ -4110,6 +4120,26 @@ function Test-DohOnlyServer {
     return [bool]($entry -and $entry.AutoUpgrade -and -not $entry.AllowFallbackToUdp)
 }
 
+function Get-EncryptedOnlyDnsError {
+    param(
+        [string[]]$Servers,
+        [System.Collections.IDictionary]$Presets = $script:DnsPresets
+    )
+
+    # These services don't answer plain DNS, so without DoH the adapter would have no working DNS.
+    foreach ($presetName in $Presets.Keys) {
+        $preset = $Presets[$presetName]
+        if (@($preset.Capabilities) -notcontains "encrypted-only") { continue }
+
+        $known = @($preset.Primary, $preset.Secondary, $preset.PrimaryV6, $preset.SecondaryV6 | Where-Object { $_ } | ForEach-Object { ([System.Net.IPAddress]$_).ToString() })
+        $plainServers = @($Servers | Where-Object { $known -contains ([System.Net.IPAddress]$_).ToString() -and -not (Test-DohOnlyServer -Server $_) })
+        if ($plainServers.Count -gt 0) {
+            return "'$presetName' only offers encrypted DNS. On the DNS tab, select it, leave 'Allow UDP fallback' off and choose 'Register DoH', then apply it. Not registered yet: $($plainServers -join ', ')."
+        }
+    }
+    return ""
+}
+
 function Get-RetiredDnsWarning {
     param(
         [string[]]$Servers,
@@ -4178,11 +4208,9 @@ function Get-DnsPresetApplyTarget {
         return Get-ApplyValidationResult -IsValid $false -Message "DNS preset '$displayName' has no usable DNS servers."
     }
 
-    if (@($PresetData.Capabilities) -contains "encrypted-only") {
-        $plainServers = @($servers | Where-Object { -not (Test-DohOnlyServer -Server $_) })
-        if ($plainServers.Count -gt 0) {
-            return Get-ApplyValidationResult -IsValid $false -Message "'$displayName' only offers encrypted DNS. On the DNS tab, select it, leave 'Allow UDP fallback' off and choose 'Register DoH', then apply it. Not registered yet: $($plainServers -join ', ')."
-        }
+    $encryptedOnlyError = Get-EncryptedOnlyDnsError -Servers $servers -Presets @{ $displayName = $PresetData }
+    if ($encryptedOnlyError) {
+        return Get-ApplyValidationResult -IsValid $false -Message $encryptedOnlyError
     }
 
     return Get-ApplyValidationResult -IsValid $true -Message "" -Data @{
@@ -4222,6 +4250,11 @@ function Get-DNSApplyTarget {
 
     $servers = @($primary)
     if (-not [string]::IsNullOrWhiteSpace($secondary)) { $servers += $secondary }
+
+    $encryptedOnlyError = Get-EncryptedOnlyDnsError -Servers $servers
+    if ($encryptedOnlyError) {
+        return Get-ApplyValidationResult -IsValid $false -Message $encryptedOnlyError
+    }
 
     return Get-ApplyValidationResult -IsValid $true -Message "" -Data @{
         UseAutomatic = $false
@@ -4266,6 +4299,11 @@ function Get-ProfileApplyTarget {
 
         $dnsServers += $primary
         if (-not [string]::IsNullOrWhiteSpace($secondary)) { $dnsServers += $secondary }
+
+        $encryptedOnlyError = Get-EncryptedOnlyDnsError -Servers $dnsServers
+        if ($encryptedOnlyError) {
+            return Get-ApplyValidationResult -IsValid $false -Message "Profile '$($ProfileData.Name)' can't be applied yet. $encryptedOnlyError"
+        }
     }
 
     $configureNetworkCategory = [bool]$ProfileData.ConfigureNetworkCategory
@@ -5460,6 +5498,14 @@ function Set-IPv4EditorFields {
     $script:txtGateway.Text = if ($DefaultRoute) { $DefaultRoute.NextHop } else { "" }
 }
 
+function Test-AdapterDhcpEnabled {
+    param($Snapshot)
+
+    # A disabled adapter has no IP interface, but Windows still keeps its DHCP setting.
+    if ($Snapshot.IPv4Interface) { return $Snapshot.IPv4Interface.Dhcp -eq "Enabled" }
+    return $Snapshot.CimConfig.DHCPEnabled -eq $true
+}
+
 function Update-AdapterDisplay {
     $adapter = Get-SelectedAdapter
     if ($null -eq $adapter) {
@@ -5501,13 +5547,7 @@ function Update-AdapterDisplay {
 
         Set-IPv4EditorFields -Address $ipConfig -DefaultRoute $snapshot.IPv4DefaultRoute
 
-        # A disabled adapter has no IP interface, but Windows still keeps its DHCP setting.
-        $dhcpEnabled = if ($snapshot.IPv4Interface) {
-            $snapshot.IPv4Interface.Dhcp -eq "Enabled"
-        } else {
-            $snapshot.CimConfig.DHCPEnabled -eq $true
-        }
-        if ($dhcpEnabled) {
+        if (Test-AdapterDhcpEnabled -Snapshot $snapshot) {
             $script:rbDHCP.IsChecked = $true
         } else {
             $script:rbStatic.IsChecked = $true
@@ -5602,8 +5642,7 @@ function Update-AdapterDetails {
 
         $script:txtInfoMedia.Text = if ($adapter.MediaConnectionState -eq "Connected") { Get-UiString -Key "status.connected" -DefaultValue "Connected" } else { Get-UiString -Key "status.disconnected" -DefaultValue "Disconnected" }
 
-        $ipInterface = $Snapshot.IPv4Interface
-        $script:txtInfoDHCP.Text = if ($ipInterface.Dhcp -eq "Enabled") { "Yes" } else { "No" }
+        $script:txtInfoDHCP.Text = if (Test-AdapterDhcpEnabled -Snapshot $Snapshot) { "Yes" } else { "No" }
 
         $cimConfig = $Snapshot.CimConfig
         $dhcpInfo = Format-DhcpLeaseInfo -CimConfig $cimConfig
@@ -5767,7 +5806,6 @@ function Show-ConnectionStatusSnapshot {
 function Complete-ConnectionStatusRefresh {
     param($Result, [string]$ErrorMessage, [hashtable]$State)
 
-    $script:ConnectionStatusPowerShell = $null
     $script:ConnectionStatusRefreshRunning = $false
 
     if ($ErrorMessage) {
@@ -5837,7 +5875,6 @@ function Update-ConnectionStatus {
         }
     }).AddArgument($cachedWlanOutput) | Out-Null
 
-    $script:ConnectionStatusPowerShell = $ps
     Start-BackgroundWork -PowerShell $ps -OnCompleted 'Complete-ConnectionStatusRefresh'
 }
 
@@ -7088,7 +7125,6 @@ function Complete-SpeedTest {
     param($Result, [string]$ErrorMessage, [hashtable]$State)
 
     $script:SpeedTestRunning = $false
-    $script:SpeedTestRequest = $null
     $script:btnSpeedTest.IsEnabled = $true
     $script:btnSpeedTest.Content = Get-UiString -Key "button.speedTest.idle" -DefaultValue "Speed Test"
 
@@ -7141,25 +7177,20 @@ function Invoke-SpeedTest {
     $script:txtSpeedSize.Text = "..."
     $script:txtSpeedTime.Text = "..."
 
-    # The window keeps the request so closing can abort a stalled download.
-    $script:SpeedTestRequest = [System.Net.WebRequest]::Create([string]$endpoint.Url)
-    $script:SpeedTestRequest.UserAgent = "NetForge/$script:AppVersion"
-    $script:SpeedTestRequest.Timeout = 15000
-    $script:SpeedTestRequest.ReadWriteTimeout = 15000
-
     $ps = [PowerShell]::Create()
     $null = $ps.AddScript({
         param(
-            [System.Net.HttpWebRequest]$Request,
-            [string]$Url
+            [string]$Url,
+            [string]$AppVersion
         )
 
-        $response = $null
-        $data = New-Object System.IO.MemoryStream
+        $wc = $null
         try {
+            $wc = New-Object System.Net.WebClient
+            $wc.Headers.Add("User-Agent", "NetForge/$AppVersion")
+
             $sw = [System.Diagnostics.Stopwatch]::StartNew()
-            $response = $Request.GetResponse()
-            $response.GetResponseStream().CopyTo($data)
+            $data = $wc.DownloadData($Url)
             $sw.Stop()
 
             $sizeBytes = $data.Length
@@ -7182,10 +7213,9 @@ function Invoke-SpeedTest {
                 Endpoint = $Url
             }
         } finally {
-            if ($response) { $response.Dispose() }
-            $data.Dispose()
+            if ($wc) { $wc.Dispose() }
         }
-    }).AddArgument($script:SpeedTestRequest).AddArgument($endpoint.Url)
+    }).AddArgument($endpoint.Url).AddArgument($script:AppVersion)
 
     Start-BackgroundWork -PowerShell $ps -OnCompleted 'Complete-SpeedTest' -IntervalMilliseconds 500
 }
@@ -8222,7 +8252,11 @@ function Update-SelectedDnsDisplay {
     }
 
     if (@($presetData.Data.Capabilities) -contains "encrypted-only") {
+        if ($null -eq $script:DohUdpFallbackChoice) { $script:DohUdpFallbackChoice = [bool]$script:chkDohUdpFallback.IsChecked }
         $script:chkDohUdpFallback.IsChecked = $false
+    } elseif ($null -ne $script:DohUdpFallbackChoice) {
+        $script:chkDohUdpFallback.IsChecked = $script:DohUdpFallbackChoice
+        $script:DohUdpFallbackChoice = $null
     }
 
     # Auto-fill custom fields
@@ -9892,7 +9926,7 @@ function Get-ProfileImportRecords {
     $extension = [System.IO.Path]::GetExtension($Path).ToLowerInvariant()
     if ($extension -eq ".xml") {
         try {
-            [xml]$wlanXml = Get-Content -LiteralPath $Path -Raw -Encoding UTF8
+            [xml]$wlanXml = Read-TextFile -Path $fileInfo.FullName
         } catch {
             throw "Could not read WLAN profile XML: $($_.Exception.Message)"
         }
@@ -9904,7 +9938,7 @@ function Get-ProfileImportRecords {
         }
     }
 
-    $import = Get-Content -LiteralPath $Path -Raw -Encoding UTF8 | ConvertFrom-Json
+    $import = Read-TextFile -Path $fileInfo.FullName | ConvertFrom-Json
     $incomingProfiles = @()
 
     if ($import.Profiles) {
@@ -10763,7 +10797,7 @@ function Get-AppSettings {
     if (-not (Test-Path -LiteralPath $script:SettingsFile)) { return $settings }
 
     try {
-        $rawJson = Get-Content -Raw -LiteralPath $script:SettingsFile -Encoding UTF8
+        $rawJson = Read-TextFile -Path $script:SettingsFile
         if ([string]::IsNullOrWhiteSpace($rawJson)) { return $settings }
 
         $json = $rawJson | ConvertFrom-Json
@@ -11442,7 +11476,7 @@ function Get-ProfileStoreHealth {
         $profileCount = $profileFiles.Count
         foreach ($file in $profileFiles) {
             try {
-                $content = Get-Content -Raw -LiteralPath $file.FullName -Encoding UTF8 | ConvertFrom-Json
+                $content = Read-TextFile -Path $file.FullName | ConvertFrom-Json
                 $validation = Get-ProfileValidationResult -ProfileData $content
                 if (-not $validation.IsValid) { $invalidCount++ }
             } catch {
@@ -11512,7 +11546,7 @@ function Get-ProfileStoreMigrationPlan {
 
     foreach ($file in @(Get-ChildItem -Path $source -Filter "*.json" -ErrorAction SilentlyContinue)) {
         try {
-            $content = Get-Content -Raw -LiteralPath $file.FullName -Encoding UTF8 | ConvertFrom-Json
+            $content = Read-TextFile -Path $file.FullName | ConvertFrom-Json
             $validation = Get-ProfileValidationResult -ProfileData $content
             if (-not $validation.IsValid) {
                 $invalid += "$($file.Name): $($validation.Message)"
@@ -11727,7 +11761,7 @@ function Get-Profiles {
     if (Test-Path $script:ProfilesPath) {
         Get-ChildItem -Path $script:ProfilesPath -Filter "*.json" | ForEach-Object {
             try {
-                $content = Get-Content -Raw -LiteralPath $_.FullName -Encoding UTF8 | ConvertFrom-Json
+                $content = Read-TextFile -Path $_.FullName | ConvertFrom-Json
                 $validation = Get-ProfileValidationResult -ProfileData $content
                 if ($validation.IsValid) {
                     $profiles += $validation.Profile
@@ -12194,7 +12228,13 @@ function Invoke-ApplyProfileObject {
 
     if ($success) {
         $script:LastAutoAppliedProfile = if ($Source -eq "Auto") { $ProfileData.Name } else { $script:LastAutoAppliedProfile }
-        Update-Status "Profile '$($ProfileData.Name)' applied successfully" -Type Success
+        $retiredWarning = Get-RetiredDnsWarning -Servers $target.Servers
+        if ($retiredWarning) {
+            Update-Status "Profile '$($ProfileData.Name)' applied. $retiredWarning" -Type Warning
+            if ($Source -eq "Cli") { Write-Warning $retiredWarning }
+        } else {
+            Update-Status "Profile '$($ProfileData.Name)' applied successfully" -Type Success
+        }
         Send-DiscordProfileWebhook -ProfileData $ProfileData -Adapter $Adapter -Source $Source -Synchronous:($Source -eq "Cli")
         if ($Source -ne "Cli" -and $script:txtAdapterName) {
             Start-OneShotTimer -DelayMilliseconds 500 -Command "Update-AdapterDisplay"
@@ -13634,10 +13674,11 @@ function Show-TrayBalloon {
 }
 
 function Show-MainWindowFromTray {
+    # Show() first: a hidden window's state change is lost and it comes back minimized.
+    $window.Show()
     if ($window.WindowState -eq [System.Windows.WindowState]::Minimized) {
         $window.WindowState = [System.Windows.WindowState]::Normal
     }
-    $window.Show()
     [void]$window.Activate()
     Update-Status "NetForge restored from system tray" -Type Info
 }
@@ -13723,9 +13764,7 @@ function Invoke-TrayProfile {
 
     $applied = Invoke-ApplyProfileObject -ProfileData $ProfileData -Adapter $adapter -Source "Tray"
     if ($applied) {
-        $message = "Profile '$($ProfileData.Name)' applied to $($adapter.Name)"
-        Update-Status $message -Type Success
-        Show-TrayBalloon -Title "NetForge profile applied" -Message $message -Icon Info
+        Show-TrayBalloon -Title "NetForge profile applied" -Message "$($adapter.Name): $($script:txtStatusBar.Text)" -Icon Info
     } else {
         Show-TrayBalloon -Title "NetForge profile failed" -Message "Could not apply profile '$($ProfileData.Name)' to $($adapter.Name)." -Icon Error
     }
@@ -13836,11 +13875,19 @@ function Remove-SystemTray {
 # ============================================================================
 # NETWORK TOOLS FUNCTIONS
 # ============================================================================
+function Set-DiagOutput {
+    param([string]$Text)
+
+    # A tool that is still running compares this number, so its late result can't replace newer output.
+    $script:DiagOutputRun++
+    $script:txtDiagOutput.Text = $Text
+}
+
 function Invoke-FlushDns {
     Update-Status "Flushing DNS cache..."
     try {
         $output = ipconfig /flushdns 2>&1
-        $script:txtDiagOutput.Text = $output | Out-String
+        Set-DiagOutput ($output | Out-String)
         Update-Status "DNS cache flushed successfully" -Type Success
     } catch {
         Update-Status "Error flushing DNS: $($_.Exception.Message)" -Type Error
@@ -13857,7 +13904,7 @@ function Invoke-ReleaseIP {
     Update-Status "Releasing IP address..."
     try {
         $output = & ipconfig /release "$($adapter.Name)" 2>&1
-        $script:txtDiagOutput.Text = $output | Out-String
+        Set-DiagOutput ($output | Out-String)
         Update-Status "IP released on $($adapter.Name)" -Type Success
         Update-AdapterDisplay
     } catch {
@@ -13875,7 +13922,7 @@ function Invoke-RenewIP {
     Update-Status "Renewing IP address..."
     try {
         $output = & ipconfig /renew "$($adapter.Name)" 2>&1
-        $script:txtDiagOutput.Text = $output | Out-String
+        Set-DiagOutput ($output | Out-String)
         Update-Status "IP renewed on $($adapter.Name)" -Type Success
         Update-AdapterDisplay
     } catch {
@@ -13890,7 +13937,7 @@ function Invoke-ResetWinsock {
     Update-Status "Resetting Winsock..."
     try {
         $output = netsh winsock reset 2>&1
-        $script:txtDiagOutput.Text = $output | Out-String
+        Set-DiagOutput ($output | Out-String)
         Update-Status "Winsock reset complete - restart may be required" -Type Warning
     } catch {
         Update-Status "Error resetting Winsock: $($_.Exception.Message)" -Type Error
@@ -13904,7 +13951,7 @@ function Invoke-ResetTCP {
     Update-Status "Resetting TCP/IP stack..."
     try {
         $output = netsh int ip reset 2>&1
-        $script:txtDiagOutput.Text = $output | Out-String
+        Set-DiagOutput ($output | Out-String)
         Update-Status "TCP/IP stack reset complete - restart may be required" -Type Warning
     } catch {
         Update-Status "Error resetting TCP/IP: $($_.Exception.Message)" -Type Error
@@ -13925,7 +13972,7 @@ function Invoke-NetworkReset {
         $output += "`n=== Firewall Reset ==="
         $output += netsh advfirewall reset 2>&1
 
-        $script:txtDiagOutput.Text = $output | Out-String
+        Set-DiagOutput ($output | Out-String)
         Update-Status "Full network reset complete - RESTART REQUIRED" -Type Warning
 
         Show-MessageBox -Message "Network reset complete.`n`nPlease restart your computer for changes to take effect." -Title "Restart Required" -Icon Information
@@ -13960,8 +14007,7 @@ function Invoke-Ping {
     }
 
     Update-Status "Pinging $target..."
-    $script:DiagOutputRun++
-    $script:txtDiagOutput.Text = "Pinging $target...`n"
+    Set-DiagOutput "Pinging $target...`n"
 
     $ps = [PowerShell]::Create()
     $null = $ps.AddScript({
@@ -13997,8 +14043,7 @@ function Invoke-Traceroute {
     }
 
     Update-Status "Running traceroute to $target..."
-    $script:DiagOutputRun++
-    $script:txtDiagOutput.Text = "Tracing route to $target...`n(This may take a moment)`n"
+    Set-DiagOutput "Tracing route to $target...`n(This may take a moment)`n"
 
     $ps = [PowerShell]::Create()
     $null = $ps.AddScript({
@@ -14127,12 +14172,13 @@ function Complete-MtrProbeCycle {
     $script:MtrProbeRunning = $false
     if ($ErrorMessage) {
         Write-OperationLog -Action "MTR trace" -Result "Warning" -Detail $ErrorMessage
-        $script:txtDiagOutput.Text = "MTR trace failed: $ErrorMessage"
-        return
+        $script:MtrOutput = "MTR trace failed: $ErrorMessage"
+    } else {
+        $script:MtrHistory = Update-MtrHopHistory -History $script:MtrHistory -ProbeResults $Result
+        $script:MtrOutput = Format-MtrHistoryRows -History $script:MtrHistory -Target $State.Target -Cycle $State.Cycle
     }
-
-    $script:MtrHistory = Update-MtrHopHistory -History $script:MtrHistory -ProbeResults $Result
-    $script:txtDiagOutput.Text = Format-MtrHistoryRows -History $script:MtrHistory -Target $State.Target -Cycle $State.Cycle
+    # Another tool may be using the output box by now. Stop-MtrTrace brings the table back.
+    if ($script:MtrOutputRun -eq $script:DiagOutputRun) { $script:txtDiagOutput.Text = $script:MtrOutput }
 }
 
 function Invoke-MtrProbeCycle {
@@ -14211,6 +14257,7 @@ function Stop-MtrTrace {
     }
 
     $script:btnMtrTrace.Content = Get-UiString -Key "button.mtr.start" -DefaultValue "Start MTR"
+    if ($script:MtrOutput -and $script:MtrOutputRun -ne $script:DiagOutputRun) { Set-DiagOutput $script:MtrOutput }
     Update-Status "MTR trace stopped"
 }
 
@@ -14236,8 +14283,9 @@ function Toggle-MtrTrace {
     $script:MtrRunning = $true
     $script:MtrProbeRunning = $false
     $script:btnMtrTrace.Content = Get-UiString -Key "button.mtr.stop" -DefaultValue "Stop MTR"
-    $script:DiagOutputRun++
-    $script:txtDiagOutput.Text = "Starting MTR-style trace to $target..."
+    Set-DiagOutput "Starting MTR-style trace to $target..."
+    $script:MtrOutput = ""
+    $script:MtrOutputRun = $script:DiagOutputRun
     Update-Status "MTR trace running to $target..."
     Write-OperationLog -Action "MTR trace" -Result "Started" -Detail "Target=$target"
 
@@ -14474,20 +14522,20 @@ function Format-ReachabilityProbeReport {
 function Complete-ReachabilityWizard {
     param($Result, [string]$ErrorMessage, [hashtable]$State)
 
-    $script:ReachabilityWizardPowerShell = $null
     $script:ReachabilityWizardRunning = $false
     $script:btnReachabilityWizard.IsEnabled = $true
     $script:btnReachabilityWizard.Content = Get-UiString -Key "button.reachabilityWizard.idle" -DefaultValue "Why Can't I Reach X?"
 
+    $isCurrent = $State.Run -eq $script:DiagOutputRun
     if ($ErrorMessage) {
-        $script:txtDiagOutput.Text = "Reachability wizard failed: $ErrorMessage"
+        if ($isCurrent) { $script:txtDiagOutput.Text = "Reachability wizard failed: $ErrorMessage" }
         Write-OperationLog -Action "Reachability wizard" -Result "Failed" -Detail $ErrorMessage
         Update-Status "Reachability wizard failed: $ErrorMessage" -Type Error
         return
     }
 
     $probe = @($Result)[0]
-    $script:txtDiagOutput.Text = Format-ReachabilityProbeReport -Result $probe
+    if ($isCurrent) { $script:txtDiagOutput.Text = Format-ReachabilityProbeReport -Result $probe }
     Write-OperationLog -Action "Reachability wizard" -Result "Succeeded" -Detail "Target=$($probe.DisplayTarget); DNS=$($probe.DnsStatus); Gateway=$($probe.GatewayStatus); Route=$($probe.RouteStatus); Port=$($probe.PortStatus); MTU=$($probe.MtuStatus)"
     Update-Status "Reachability wizard complete" -Type Success
 }
@@ -14506,13 +14554,11 @@ function Invoke-ReachabilityWizard {
     $script:ReachabilityWizardRunning = $true
     $script:btnReachabilityWizard.IsEnabled = $false
     $script:btnReachabilityWizard.Content = Get-UiString -Key "button.reachabilityWizard.running" -DefaultValue "Checking..."
-    $script:DiagOutputRun++
-    $script:txtDiagOutput.Text = "Checking reachability for $($targetInfo.DisplayTarget)..."
+    Set-DiagOutput "Checking reachability for $($targetInfo.DisplayTarget)..."
     Update-Status "Running reachability wizard..."
     Write-OperationLog -Action "Reachability wizard" -Result "Started" -Detail "Target=$($targetInfo.DisplayTarget); Host=$($targetInfo.Host); Port=$($targetInfo.Port)"
 
     $ps = [PowerShell]::Create()
-    $script:ReachabilityWizardPowerShell = $ps
     $ps.AddScript({
         param($target)
 
@@ -14696,19 +14742,19 @@ function Invoke-ReachabilityWizard {
         }
     }).AddArgument($targetInfo) | Out-Null
 
-    Start-BackgroundWork -PowerShell $ps -OnCompleted 'Complete-ReachabilityWizard'
+    Start-BackgroundWork -PowerShell $ps -OnCompleted 'Complete-ReachabilityWizard' -State @{ Run = $script:DiagOutputRun }
 }
 
 function Complete-PortScan {
     param($Result, [string]$ErrorMessage, [hashtable]$State)
 
-    $script:PortScanPowerShell = $null
     $script:PortScanRunning = $false
     $script:btnPortScan.IsEnabled = $true
     $script:btnPortScan.Content = Get-UiString -Key "button.portScan.idle" -DefaultValue "Port Scan"
 
+    $isCurrent = $State.Run -eq $script:DiagOutputRun
     if ($ErrorMessage) {
-        $script:txtDiagOutput.Text = "Port scan failed: $ErrorMessage"
+        if ($isCurrent) { $script:txtDiagOutput.Text = "Port scan failed: $ErrorMessage" }
         Write-OperationLog -Action "Port scan" -Result "Failed" -Detail $ErrorMessage
         Update-Status "Port scan failed: $ErrorMessage" -Type Error
         return
@@ -14716,9 +14762,11 @@ function Complete-PortScan {
 
     $scan = @($Result)[0]
     $open = @($scan.Results)
-    $script:txtDiagOutput.Text = Format-PortScanRows -Results $open -Target $State.Target -TargetCount $State.TargetCount -Ports $State.Ports -ElapsedMs $scan.ElapsedMs
+    if ($isCurrent) {
+        $script:txtDiagOutput.Text = Format-PortScanRows -Results $open -Target $State.Target -TargetCount $State.TargetCount -Ports $State.Ports -ElapsedMs $scan.ElapsedMs
+    }
     Write-OperationLog -Action "Port scan" -Result "Succeeded" -Detail "Target=$($State.Target); Open=$($open.Count); DurationMs=$($scan.ElapsedMs)"
-    Update-Status "Port scan complete"
+    Update-Status "Port scan complete: $($open.Count) open on $($State.Target)"
 }
 
 function Invoke-PortScan {
@@ -14750,13 +14798,11 @@ function Invoke-PortScan {
     $script:PortScanRunning = $true
     $script:btnPortScan.IsEnabled = $false
     $script:btnPortScan.Content = Get-UiString -Key "button.portScan.running" -DefaultValue "Scanning..."
-    $script:DiagOutputRun++
-    $script:txtDiagOutput.Text = "Scanning $($targets.Count) target(s) across $($ports.Count) TCP port(s)..."
+    Set-DiagOutput "Scanning $($targets.Count) target(s) across $($ports.Count) TCP port(s)..."
     Update-Status "Running port scan..."
     Write-OperationLog -Action "Port scan" -Result "Started" -Detail "Target=$target; Targets=$($targets.Count); Ports=$($ports -join ',')"
 
     $ps = [PowerShell]::Create()
-    $script:PortScanPowerShell = $ps
     $ps.AddScript({
         param($scanTargets, $scanPorts, $timeoutMs)
 
@@ -14818,7 +14864,7 @@ function Invoke-PortScan {
         }
     }).AddArgument($targets).AddArgument($ports).AddArgument(700) | Out-Null
 
-    Start-BackgroundWork -PowerShell $ps -OnCompleted 'Complete-PortScan' -State @{ Target = $target; TargetCount = $targets.Count; Ports = $ports }
+    Start-BackgroundWork -PowerShell $ps -OnCompleted 'Complete-PortScan' -State @{ Target = $target; TargetCount = $targets.Count; Ports = $ports; Run = $script:DiagOutputRun }
 }
 
 function Get-AdapterStaticRouteRows {
@@ -14947,7 +14993,7 @@ function Update-HostsGroupList {
         $script:txtHostsStatus.Text = "NetForge-managed hosts groups loaded: $(@($script:HostsGroups).Count). Apply Hosts writes the marked section only."
     }
     if ($script:txtDiagOutput) {
-        $script:txtDiagOutput.Text = Format-HostsGroupRows -Groups @($script:HostsGroups)
+        Set-DiagOutput (Format-HostsGroupRows -Groups @($script:HostsGroups))
     }
 }
 
@@ -15168,7 +15214,7 @@ function Start-PacketCapture {
     $args = @("start", "--capture", "--comp", "nics", "--pkt-size", "0", "--file-name", $files.EtlPath, "--file-size", "128")
     $output = & $tools.PktmonPath @args 2>&1
     if ($LASTEXITCODE -ne 0) {
-        $script:txtDiagOutput.Text = $output | Out-String
+        Set-DiagOutput ($output | Out-String)
         Update-Status "Packet capture failed to start" -Type Error
         Write-OperationLog -Action "Packet capture" -Result "StartFailed" -Detail (($output | Out-String).Trim())
         return
@@ -15178,7 +15224,7 @@ function Start-PacketCapture {
     $script:PacketCaptureEtlPath = $files.EtlPath
     $script:PacketCapturePcapPath = $files.PcapPath
     $script:btnPacketCapture.Content = Get-UiString -Key "button.packetCapture.stop" -DefaultValue "Stop Capture"
-    $script:txtDiagOutput.Text = "Packet capture running on NIC components.`nETL: $($files.EtlPath)`nClick Stop Capture to convert to PCAPNG."
+    Set-DiagOutput "Packet capture running on NIC components.`nETL: $($files.EtlPath)`nClick Stop Capture to convert to PCAPNG."
     Update-Status "Packet capture running"
     Write-OperationLog -Action "Packet capture" -Result "Started" -Detail "ETL=$($files.EtlPath)"
 }
@@ -15207,11 +15253,11 @@ function Stop-PacketCapture {
             $openedWireshark = $true
         }
 
-        $script:txtDiagOutput.Text = Format-PacketCaptureSummary -EtlPath $script:PacketCaptureEtlPath -PcapPath $script:PacketCapturePcapPath -OpenedWireshark:$openedWireshark -StopOutput $stopOutput -ConvertOutput $convertOutput
+        Set-DiagOutput (Format-PacketCaptureSummary -EtlPath $script:PacketCaptureEtlPath -PcapPath $script:PacketCapturePcapPath -OpenedWireshark:$openedWireshark -StopOutput $stopOutput -ConvertOutput $convertOutput)
         Update-Status "Packet capture saved to $($script:PacketCapturePcapPath)" -Type Success
         Write-OperationLog -Action "Packet capture" -Result "Succeeded" -Detail "PCAPNG=$($script:PacketCapturePcapPath); Wireshark=$openedWireshark"
     } catch {
-        $script:txtDiagOutput.Text = "Packet capture stop/convert failed: $($_.Exception.Message)`n`n$($stopOutput | Out-String)`n$($convertOutput | Out-String)"
+        Set-DiagOutput "Packet capture stop/convert failed: $($_.Exception.Message)`n`n$($stopOutput | Out-String)`n$($convertOutput | Out-String)"
         Update-Status "Packet capture conversion failed" -Type Error
         Write-OperationLog -Action "Packet capture" -Result "Failed" -Detail $_.Exception.Message
     }
@@ -15347,11 +15393,11 @@ function Invoke-CableDiagnostics {
 
     try {
         $data = Get-CableDiagnosticData -Adapter $adapter
-        $script:txtDiagOutput.Text = Format-CableDiagnosticReport -Data $data
+        Set-DiagOutput (Format-CableDiagnosticReport -Data $data)
         Update-Status "Cable diagnostics complete"
         Write-OperationLog -Action "Cable diagnostics" -Result "Succeeded" -Detail "Adapter=$($adapter.Name); Properties=$(@($data.DriverProperties).Count)"
     } catch {
-        $script:txtDiagOutput.Text = "Cable diagnostics failed: $($_.Exception.Message)"
+        Set-DiagOutput "Cable diagnostics failed: $($_.Exception.Message)"
         Update-Status "Cable diagnostics failed" -Type Error
         Write-OperationLog -Action "Cable diagnostics" -Result "Failed" -Detail $_.Exception.Message
     }
@@ -15371,7 +15417,7 @@ function Invoke-Nslookup {
     Update-Status "Running NSLookup for $target..."
     try {
         $output = nslookup $target 2>&1
-        $script:txtDiagOutput.Text = $output | Out-String
+        Set-DiagOutput ($output | Out-String)
         Update-Status "NSLookup complete"
     } catch {
         Update-Status "Error: $($_.Exception.Message)" -Type Error
@@ -15408,7 +15454,7 @@ function Invoke-RdapLookup {
     }
 
     if (-not $script:PublicIpLookupEnabled) {
-        $script:txtDiagOutput.Text = "RDAP lookup is unavailable when endpoint policy is disabled."
+        Set-DiagOutput "RDAP lookup is unavailable when endpoint policy is disabled."
         Update-Status "RDAP lookup skipped: endpoint policy disabled" -Type Warning
         return
     }
@@ -15421,14 +15467,13 @@ function Invoke-RdapLookup {
             $resolved = [System.Net.Dns]::GetHostAddresses($target) | Select-Object -First 1
             $lookupAddress = $resolved.ToString()
         } catch {
-            $script:txtDiagOutput.Text = "Could not resolve '$target' to an IP address."
+            Set-DiagOutput "Could not resolve '$target' to an IP address."
             Update-Status "RDAP lookup: DNS resolution failed" -Type Error
             return
         }
     }
 
-    $script:DiagOutputRun++
-    $script:txtDiagOutput.Text = "Looking up RDAP data for $lookupAddress..."
+    Set-DiagOutput "Looking up RDAP data for $lookupAddress..."
     Update-Status "RDAP lookup for $lookupAddress..."
 
     $ps = [PowerShell]::Create()
@@ -15909,7 +15954,7 @@ function Write-DiagnosticsArchive {
         $manifest = New-DiagnosticsExportManifest -DestinationPath $DestinationPath -PrivacyMode:$PrivacyMode -LogFiles $logFiles -ProfileFiles $profileFiles
         if ($PrivacyMode) { $manifest.Destination = ConvertTo-DiagnosticsRedactedText -Text $manifest.Destination -Values $values }
         if ($script:txtDiagOutput) {
-            $script:txtDiagOutput.Text = Format-DiagnosticsExportPreview -Manifest $manifest
+            Set-DiagOutput (Format-DiagnosticsExportPreview -Manifest $manifest)
         }
         $manifest | ConvertTo-Json -Depth 8 | Set-Content -LiteralPath (Join-Path $tempRoot "preview-manifest.json") -Encoding UTF8
 
@@ -16082,6 +16127,7 @@ function Import-Configuration {
 }
 
 if (-not [string]::IsNullOrWhiteSpace($ApplyProfile)) {
+    Initialize-DnsPresetCatalog
     Invoke-CliApplyProfile -ProfileName $ApplyProfile -AdapterSelector $AdapterName -Quiet:$Silent
 }
 
@@ -16344,16 +16390,6 @@ $window.Add_Closing({
     if ($script:MtrRunning) {
         Stop-MtrTrace
     }
-    if ($script:SpeedTestRequest) {
-        $script:SpeedTestRequest.Abort()
-    }
-    if ($script:PortScanPowerShell) {
-        # Stop() and Dispose() wait for a .NET call to return, which would freeze the window.
-        [void]$script:PortScanPowerShell.BeginStop($null, $null)
-    }
-    if ($script:ReachabilityWizardPowerShell) {
-        [void]$script:ReachabilityWizardPowerShell.BeginStop($null, $null)
-    }
     if ($script:PacketCaptureRunning) {
         Stop-PacketCapture
     }
@@ -16373,13 +16409,11 @@ $window.Add_Closing({
     if ($script:ScheduleProfileTimer) {
         $script:ScheduleProfileTimer.Stop()
     }
-    if ($script:ConnectionStatusPowerShell) {
-        [void]$script:ConnectionStatusPowerShell.BeginStop($null, $null)
-    }
     if ($script:MacRestartPowerShell) {
-        # Stopping it here could leave the adapter disabled, so let it finish.
+        # Ending the process now could leave the adapter disabled, so finish the restart out of sight.
+        $window.Hide()
         $restartWait = [System.Diagnostics.Stopwatch]::StartNew()
-        while ($script:MacRestartPowerShell.InvocationStateInfo.State -eq "Running" -and $restartWait.Elapsed.TotalSeconds -lt 15) {
+        while ($script:MacRestartPowerShell.InvocationStateInfo.State -eq "Running" -and $restartWait.Elapsed.TotalSeconds -lt 120) {
             Start-Sleep -Milliseconds 100
         }
     }
@@ -16437,3 +16471,8 @@ $script:WindowLoop = New-Object System.Windows.Threading.DispatcherFrame
 $window.Add_Closed({ $script:WindowLoop.Continue = $false })
 $window.Show()
 [System.Windows.Threading.Dispatcher]::PushFrame($script:WindowLoop)
+
+# PowerShell waits for every running worker before it ends, so one stalled connection would leave a
+# hidden process behind. A console the user started NetForge from stays open.
+$launchArguments = [Environment]::GetCommandLineArgs()
+if ($launchArguments -contains "-File" -and $launchArguments -notcontains "-NoExit") { [Environment]::Exit(0) }
