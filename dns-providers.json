@@ -1,7 +1,7 @@
 {
     "SchemaVersion":  1,
     "GeneratedFrom":  "NetForge embedded DNS presets",
-    "UpdatedAt":  "2026-06-29T09:02:02-04:00",
+    "UpdatedAt":  "2026-12-23T11:50:00-05:00",
     "Providers":  [
                       {
                           "Name":  "DHCP (Automatic)",
@@ -445,44 +445,24 @@
                                            ]
                       },
                       {
-                          "Name":  "Alternate DNS",
-                          "Category":  "Ad-Blocking",
-                          "Description":  "Ad-blocking DNS",
-                          "IPv4":  [
-                                       "76.76.19.19",
-                                       "76.223.122.150"
-                                   ],
-                          "IPv6":  [
-                                       "2602:fcbc::ad",
-                                       "2602:fcbc:2::ad"
-                                   ],
-                          "DoH":  "",
-                          "DoT":  "",
-                          "DoQ":  "",
-                          "Capabilities":  [
-                                               "ipv4",
-                                               "ipv6",
-                                               "ad-blocking"
-                                           ]
-                      },
-                      {
                           "Name":  "UncensoredDNS",
                           "Category":  "Privacy",
                           "Description":  "Danish uncensored DNS",
                           "IPv4":  [
-                                       "91.239.100.100",
-                                       "89.233.43.71"
+                                       "91.239.100.100"
                                    ],
                           "IPv6":  [
-                                       "2001:67c:28a4::",
-                                       "2a01:3a0:53:53::"
+                                       "2001:67c:28a4::"
                                    ],
-                          "DoH":  "",
-                          "DoT":  "",
+                          "DoH":  "https://anycast.uncensoreddns.org/dns-query",
+                          "DoT":  "anycast.uncensoreddns.org:853",
                           "DoQ":  "",
                           "Capabilities":  [
                                                "ipv4",
                                                "ipv6",
+                                               "doh",
+                                               "dot",
+                                               "encrypted-only",
                                                "privacy"
                                            ]
                       },
@@ -592,41 +572,24 @@
                                            ]
                       },
                       {
-                          "Name":  "Mullvad DNS",
-                          "Category":  "Privacy",
-                          "Description":  "Privacy-focused, no logging",
-                          "IPv4":  [
-                                       "194.242.2.2",
-                                       "193.19.108.2"
-                                   ],
-                          "IPv6":  [
-                                       "2a07:e340::2"
-                                   ],
-                          "DoH":  "",
-                          "DoT":  "",
-                          "DoQ":  "",
-                          "Capabilities":  [
-                                               "ipv4",
-                                               "ipv6",
-                                               "privacy"
-                                           ]
-                      },
-                      {
                           "Name":  "LibreDNS",
                           "Category":  "Privacy",
                           "Description":  "OpenNIC DNS, no logging",
                           "IPv4":  [
-                                       "116.202.176.26",
                                        "116.202.176.26"
                                    ],
                           "IPv6":  [
-
+                                       "2a01:4f8:1c0c:8274::1"
                                    ],
-                          "DoH":  "",
-                          "DoT":  "",
+                          "DoH":  "https://doh.libredns.gr/dns-query",
+                          "DoT":  "dot.libredns.gr:853",
                           "DoQ":  "",
                           "Capabilities":  [
                                                "ipv4",
+                                               "ipv6",
+                                               "doh",
+                                               "dot",
+                                               "encrypted-only",
                                                "privacy"
                                            ]
                       },
@@ -706,62 +669,50 @@
                                                "ipv4",
                                                "public"
                                            ]
-                      },
-                      {
-                          "Name":  "FreeDNS",
-                          "Category":  "Public",
-                          "Description":  "Austrian free DNS",
-                          "IPv4":  [
-                                       "37.235.1.174",
-                                       "37.235.1.177"
-                                   ],
-                          "IPv6":  [
-
-                                   ],
-                          "DoH":  "",
-                          "DoT":  "",
-                          "DoQ":  "",
-                          "Capabilities":  [
-                                               "ipv4",
-                                               "public"
-                                           ]
-                      },
-                      {
-                          "Name":  "Freenom World",
-                          "Category":  "Public",
-                          "Description":  "Global anycast DNS",
-                          "IPv4":  [
-                                       "80.80.80.80",
-                                       "80.80.81.81"
-                                   ],
-                          "IPv6":  [
-
-                                   ],
-                          "DoH":  "",
-                          "DoT":  "",
-                          "DoQ":  "",
-                          "Capabilities":  [
-                                               "ipv4",
-                                               "public"
-                                           ]
-                      },
-                      {
-                          "Name":  "puntCAT",
-                          "Category":  "Public",
-                          "Description":  "Catalan DNS service",
-                          "IPv4":  [
-                                       "109.69.8.51"
-                                   ],
-                          "IPv6":  [
-
-                                   ],
-                          "DoH":  "",
-                          "DoT":  "",
-                          "DoQ":  "",
-                          "Capabilities":  [
-                                               "ipv4",
-                                               "public"
-                                           ]
                       }
-                  ]
+                  ],
+    "Retired":  [
+                    {
+                        "Name":  "Freenom World",
+                        "Addresses":  [
+                                          "80.80.80.80",
+                                          "80.80.81.81"
+                                      ],
+                        "Reason":  "Its addresses now belong to another company, CheckMe S.r.l."
+                    },
+                    {
+                        "Name":  "Alternate DNS",
+                        "Addresses":  [
+                                          "76.76.19.19",
+                                          "76.223.122.150",
+                                          "2602:fcbc::ad",
+                                          "2602:fcbc:2::ad"
+                                      ],
+                        "Reason":  "The provider moved to other addresses, and 76.76.19.19 now belongs to Twingate Inc."
+                    },
+                    {
+                        "Name":  "Mullvad DNS",
+                        "Addresses":  [
+                                          "194.242.2.2",
+                                          "193.19.108.2",
+                                          "2a07:e340::2"
+                                      ],
+                        "Reason":  "Mullvad closed its public DNS service on November 2, 2026."
+                    },
+                    {
+                        "Name":  "FreeDNS",
+                        "Addresses":  [
+                                          "37.235.1.174",
+                                          "37.235.1.177"
+                                      ],
+                        "Reason":  "The service stopped answering and its domain is for sale."
+                    },
+                    {
+                        "Name":  "puntCAT",
+                        "Addresses":  [
+                                          "109.69.8.51"
+                                      ],
+                        "Reason":  "The server stopped answering."
+                    }
+                ]
 }

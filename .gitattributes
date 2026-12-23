@@ -1,0 +1,3 @@
+# The catalog is checked against its SHA-256 hash, so its bytes can't change with the platform.
+dns-providers.json text eol=lf
+dns-providers.json.sha256 text eol=lf

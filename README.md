@@ -70,12 +70,14 @@
 - One-click switching between DHCP and static configurations
 
 ### DNS Management
-- **40+ Pre-configured DNS Presets** organized by category:
+- **More than 30 DNS presets** organized by category:
   - **Public**: Google, Cloudflare, OpenDNS, Quad9, Verisign, and more
   - **Security**: Quad9, Comodo, Neustar Threat Protection, CleanBrowsing Security
-  - **Privacy**: DNS.Watch, Mullvad, NextDNS, Control D, UncensoredDNS
+  - **Privacy**: DNS.Watch, NextDNS, Control D, UncensoredDNS, LibreDNS
   - **Family**: Cloudflare Family, OpenDNS FamilyShield, CleanBrowsing Family, AdGuard Family
-  - **Ad-Blocking**: AdGuard DNS, Alternate DNS
+  - **Ad-Blocking**: AdGuard DNS
+- UncensoredDNS and LibreDNS only offer encrypted DNS, so register DoH for them on the DNS tab before you apply them
+- A warning when a saved profile uses the address of a DNS service that closed or changed hands
 - Custom DNS server configuration
 - IPv6 DNS support for compatible presets
 - Windows DoH and DoT encryption registration through `netsh dns add encryption`

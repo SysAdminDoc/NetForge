@@ -644,6 +644,34 @@ Describe 'DNS provider catalog' {
 
         $result.IsValid | Should -BeTrue
         $result.Hash | Should -Match '^[a-f0-9]{64}$'
+        # GitHub serves the file with LF, so a hash of a CRLF copy fails on every download.
+        [System.IO.File]::ReadAllText($catalogPath) | Should -Not -Match "`r"
+    }
+
+    It 'offers no retired address in the catalog or the built-in presets' {
+        $catalog = Get-Content -Raw -LiteralPath (Join-Path $script:RepoRoot 'dns-providers.json') | ConvertFrom-Json
+        $retired = (ConvertFrom-DnsProviderCatalog -Catalog $catalog).Retired
+        $scriptText = Get-Content -Raw -LiteralPath $script:NetForgePath
+
+        $retired['80.80.80.80'].Name | Should -Be 'Freenom World'
+        $retired['80.80.80.80'].Reason | Should -Match 'CheckMe'
+        foreach ($address in $retired.Keys) {
+            @($catalog.Providers | Where-Object { @($_.IPv4) + @($_.IPv6) -contains $address }) | Should -BeNullOrEmpty -Because $address
+            $scriptText.Contains($address) | Should -BeFalse -Because $address
+        }
+    }
+
+    It 'rejects a catalog that offers a retired address' {
+        $catalog = [pscustomobject]@{
+            SchemaVersion = 1
+            Providers = @([pscustomobject]@{ Name = 'Old DNS'; Category = 'Public'; Description = 'Old'; IPv4 = @('192.0.2.53'); IPv6 = @(); Capabilities = @('ipv4', 'public') })
+            Retired = @([pscustomobject]@{ Name = 'Old DNS'; Addresses = @('192.0.2.53'); Reason = 'Gone.' })
+        }
+
+        $result = ConvertFrom-DnsProviderCatalog -Catalog $catalog
+
+        $result.IsValid | Should -BeFalse
+        $result.Message | Should -Match 'retired address .192\.0\.2\.53.'
     }
 
     It 'loads providers with encrypted DNS capabilities' {
@@ -722,8 +750,49 @@ Describe 'DNS preset apply target helpers' {
         Import-NetForgeFunction -Name @(
             'Test-ValidIP',
             'Get-ApplyValidationResult',
+            'Test-DohOnlyServer',
+            'Get-RetiredDnsWarning',
             'Get-DnsPresetApplyTarget'
         )
+        function global:Get-DnsClientDohServerAddress { param([string[]]$ServerAddress) }
+        $script:EncryptedPreset = [pscustomobject]@{ Primary = '192.0.2.1'; PrimaryV6 = '2001:db8::1'; Capabilities = @('ipv4', 'encrypted-only') }
+    }
+
+    AfterAll {
+        Remove-Item -Path function:global:Get-DnsClientDohServerAddress -ErrorAction SilentlyContinue
+    }
+
+    It 'refuses an encrypted-only preset when <Case>' -ForEach @(
+        @{ Case = 'DoH is not registered'; Entry = $null }
+        @{ Case = 'Windows may fall back to plain DNS'; Entry = [pscustomobject]@{ AutoUpgrade = $true; AllowFallbackToUdp = $true } }
+        @{ Case = 'automatic upgrade is off'; Entry = [pscustomobject]@{ AutoUpgrade = $false; AllowFallbackToUdp = $false } }
+    ) {
+        Mock Get-DnsClientDohServerAddress { $Entry }
+
+        $target = Get-DnsPresetApplyTarget -PresetName 'Private DNS' -PresetData $script:EncryptedPreset
+
+        $target.IsValid | Should -BeFalse
+        $target.Message | Should -Match 'only offers encrypted DNS'
+        $target.Message | Should -Match '192\.0\.2\.1'
+    }
+
+    It 'applies an encrypted-only preset once every server is DoH only' {
+        Mock Get-DnsClientDohServerAddress { [pscustomobject]@{ AutoUpgrade = $true; AllowFallbackToUdp = $false } }
+
+        $target = Get-DnsPresetApplyTarget -PresetName 'Private DNS' -PresetData $script:EncryptedPreset -IncludeIPv6 $true
+
+        $target.IsValid | Should -BeTrue
+        $target.Servers | Should -Be @('192.0.2.1', '2001:db8::1')
+        Should -Invoke Get-DnsClientDohServerAddress -Times 2 -Exactly
+    }
+
+    It 'names a retired address, however it is written' {
+        $retired = @{ '192.0.2.53' = [pscustomobject]@{ Name = 'Old DNS'; Reason = 'Gone.' }; '2001:db8::53' = [pscustomobject]@{ Name = 'Old DNS'; Reason = 'Gone.' } }
+
+        Get-RetiredDnsWarning -Servers @(' 192.0.2.53 ', '1.1.1.1') -RetiredServers $retired | Should -BeLike '192.0.2.53 is no longer Old DNS. Gone.*'
+        Get-RetiredDnsWarning -Servers @('192.0.2.53', '2001:db8::53') -RetiredServers $retired | Should -BeLike '192.0.2.53 and 2001:db8::53 are no longer Old DNS. Gone.*'
+        Get-RetiredDnsWarning -Servers @('2001:DB8:0::53') -RetiredServers $retired | Should -BeLike '2001:DB8:0::53 is no longer Old DNS.*'
+        Get-RetiredDnsWarning -Servers @('1.1.1.1', '', 'not an address') -RetiredServers $retired | Should -BeNullOrEmpty
     }
 
     It 'builds an automatic DNS target for DHCP presets' {

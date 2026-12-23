@@ -1,5 +1,33 @@
-# Drives the IP editor with stand-in adapters: what the fields hold after the selection changes,
-# and how often the display is read again after a change is applied.
+# Drives the DNS, profile and IP editors with stand-in data and records what the fields show.
+
+# --- Encrypted-only DNS preset ---
+$script:rbDnsPreset.IsChecked = $true
+$script:chkDohUdpFallback.IsChecked = $true
+$script:lstDnsPresets.SelectedItem = @($script:lstDnsPresets.Items | Where-Object { $_.Tag.Name -eq 'LibreDNS' })[0]
+$dnsTarget = Get-DNSApplyTarget
+Add-TestResult -Name 'EncryptedPreset' -Data @{
+    Template = $script:txtDohTemplate.Text
+    DotHost = $script:txtDotHost.Text
+    UdpFallback = [bool]$script:chkDohUdpFallback.IsChecked
+    CanApply = $dnsTarget.IsValid
+    Message = $dnsTarget.Message
+}
+
+# --- Saved profile with a retired DNS address ---
+$profileCases = [ordered]@{
+    RetiredDns = @{ UseDHCPForDNS = $false; PrimaryDNS = '1.1.1.1'; SecondaryDNS = '80.80.80.80' }
+    CurrentDns = @{ UseDHCPForDNS = $false; PrimaryDNS = '1.1.1.1'; SecondaryDNS = '' }
+    RetiredDnsUnused = @{ UseDHCPForDNS = $true; PrimaryDNS = '80.80.80.80'; SecondaryDNS = '' }
+}
+foreach ($caseName in $profileCases.Keys) {
+    $profileItem = New-Object System.Windows.Controls.StackPanel
+    $profileItem.Tag = [pscustomobject](@{ Name = $caseName; UseDHCP = $true } + $profileCases[$caseName])
+    [void]$script:lstProfiles.Items.Add($profileItem)
+    $script:lstProfiles.SelectedItem = $profileItem
+    Add-TestResult -Name $caseName -Data @{ Warning = $script:txtProfileDnsWarning.Text; Visible = ($script:txtProfileDnsWarning.Visibility -eq 'Visible') }
+}
+
+# --- IP editor ---
 
 function New-EditorAdapter {
     param([string]$Address, [int]$PrefixLength, [string]$Gateway, [string]$InterfaceDhcp, $RegistryDhcp)

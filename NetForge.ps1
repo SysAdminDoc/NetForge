@@ -650,6 +650,8 @@ if (-not (Test-Path $script:LogsPath)) { New-Item -Path $script:LogsPath -ItemTy
 # ============================================================================
 # DNS PRESETS DATABASE
 # ============================================================================
+# Address -> who used to run it and why it was dropped. Filled from the Retired list in dns-providers.json.
+$script:RetiredDnsServers = @{}
 $script:DnsPresets = [ordered]@{
     "DHCP (Automatic)" = @{
         Primary = "DHCP"
@@ -819,19 +821,12 @@ $script:DnsPresets = [ordered]@{
         Description = "Stable and secure DNS"
         Category = "Public"
     }
-    "Alternate DNS" = @{
-        Primary = "76.76.19.19"
-        Secondary = "76.223.122.150"
-        PrimaryV6 = "2602:fcbc::ad"
-        SecondaryV6 = "2602:fcbc:2::ad"
-        Description = "Ad-blocking DNS"
-        Category = "Ad-Blocking"
-    }
     "UncensoredDNS" = @{
         Primary = "91.239.100.100"
-        Secondary = "89.233.43.71"
         PrimaryV6 = "2001:67c:28a4::"
-        SecondaryV6 = "2a01:3a0:53:53::"
+        DoHTemplate = "https://anycast.uncensoreddns.org/dns-query"
+        DoTHost = "anycast.uncensoreddns.org:853"
+        Capabilities = @("encrypted-only")
         Description = "Danish uncensored DNS"
         Category = "Privacy"
     }
@@ -875,16 +870,12 @@ $script:DnsPresets = [ordered]@{
         Description = "Customizable DNS service"
         Category = "Privacy"
     }
-    "Mullvad DNS" = @{
-        Primary = "194.242.2.2"
-        Secondary = "193.19.108.2"
-        PrimaryV6 = "2a07:e340::2"
-        Description = "Privacy-focused, no logging"
-        Category = "Privacy"
-    }
     "LibreDNS" = @{
         Primary = "116.202.176.26"
-        Secondary = "116.202.176.26"
+        PrimaryV6 = "2a01:4f8:1c0c:8274::1"
+        DoHTemplate = "https://doh.libredns.gr/dns-query"
+        DoTHost = "dot.libredns.gr:853"
+        Capabilities = @("encrypted-only")
         Description = "OpenNIC DNS, no logging"
         Category = "Privacy"
     }
@@ -911,23 +902,6 @@ $script:DnsPresets = [ordered]@{
         Primary = "216.146.35.35"
         Secondary = "216.146.36.36"
         Description = "Oracle Dyn DNS service"
-        Category = "Public"
-    }
-    "FreeDNS" = @{
-        Primary = "37.235.1.174"
-        Secondary = "37.235.1.177"
-        Description = "Austrian free DNS"
-        Category = "Public"
-    }
-    "Freenom World" = @{
-        Primary = "80.80.80.80"
-        Secondary = "80.80.81.81"
-        Description = "Global anycast DNS"
-        Category = "Public"
-    }
-    "puntCAT" = @{
-        Primary = "109.69.8.51"
-        Description = "Catalan DNS service"
         Category = "Public"
     }
 }
@@ -2319,6 +2293,7 @@ function Apply-Localization {
                                 <ScrollViewer VerticalScrollBarVisibility="Auto">
                                     <StackPanel Margin="20">
                                         <TextBlock Text="PROFILE DETAILS" FontSize="11" FontWeight="SemiBold" Foreground="{DynamicResource TextMutedBrush}" Margin="0,0,0,16"/>
+                                        <TextBlock x:Name="txtProfileDnsWarning" FontSize="12" Foreground="{DynamicResource AccentOrangeBrush}" TextWrapping="Wrap" Margin="0,0,0,16" Visibility="Collapsed"/>
 
                                         <Border Background="{DynamicResource BgTertiaryBrush}" CornerRadius="6" Padding="16" Margin="0,0,0,16">
                                             <StackPanel>
@@ -4123,6 +4098,37 @@ function Get-IPv6ApplyTarget {
     }
 }
 
+function Test-DohOnlyServer {
+    param([string]$Server)
+
+    # True when Windows sends lookups for this server over DoH and never falls back to plain DNS.
+    if (-not (Get-Command -Name Get-DnsClientDohServerAddress -ErrorAction SilentlyContinue)) { return $false }
+
+    $entry = Get-DnsClientDohServerAddress -ServerAddress $Server -ErrorAction SilentlyContinue | Select-Object -First 1
+    return [bool]($entry -and $entry.AutoUpgrade -and -not $entry.AllowFallbackToUdp)
+}
+
+function Get-RetiredDnsWarning {
+    param(
+        [string[]]$Servers,
+        [hashtable]$RetiredServers = $script:RetiredDnsServers
+    )
+
+    $found = foreach ($server in @($Servers | Where-Object { -not [string]::IsNullOrWhiteSpace($_) })) {
+        $parsed = $null
+        if (-not [System.Net.IPAddress]::TryParse($server.Trim(), [ref]$parsed)) { continue }
+        $entry = $RetiredServers[$parsed.ToString()]
+        if ($entry) { [pscustomobject]@{ Address = $server.Trim(); Name = $entry.Name; Reason = $entry.Reason } }
+    }
+
+    $lines = foreach ($group in @($found | Group-Object -Property Name)) {
+        $verb = if ($group.Count -gt 1) { "are" } else { "is" }
+        "$(@($group.Group.Address) -join ' and ') $verb no longer $($group.Name). $($group.Group[0].Reason) Pick another DNS server for this profile."
+    }
+
+    return ($lines -join "`n")
+}
+
 function Get-DnsPresetApplyTarget {
     param(
         [string]$PresetName,
@@ -4168,6 +4174,13 @@ function Get-DnsPresetApplyTarget {
     $servers = @($servers | Select-Object -Unique)
     if ($servers.Count -eq 0) {
         return Get-ApplyValidationResult -IsValid $false -Message "DNS preset '$displayName' has no usable DNS servers."
+    }
+
+    if (@($PresetData.Capabilities) -contains "encrypted-only") {
+        $plainServers = @($servers | Where-Object { -not (Test-DohOnlyServer -Server $_) })
+        if ($plainServers.Count -gt 0) {
+            return Get-ApplyValidationResult -IsValid $false -Message "'$displayName' only offers encrypted DNS. On the DNS tab, select it, leave 'Allow UDP fallback' off and choose 'Register DoH', then apply it. Not registered yet: $($plainServers -join ', ')."
+        }
     }
 
     return Get-ApplyValidationResult -IsValid $true -Message "" -Data @{
@@ -7429,7 +7442,8 @@ function Invoke-DnsBenchmark {
     $servers = @()
     foreach ($key in $script:DnsPresets.Keys) {
         $preset = $script:DnsPresets[$key]
-        if ($preset.Primary -and $preset.Primary -ne "DHCP") {
+        # The benchmark sends plain DNS queries, which encrypted-only services don't offer.
+        if ($preset.Primary -and $preset.Primary -ne "DHCP" -and @($preset.Capabilities) -notcontains "encrypted-only") {
             $servers += [pscustomobject]@{ Name = $key; Address = $preset.Primary }
         }
     }
@@ -7730,21 +7744,33 @@ function ConvertFrom-DnsProviderCatalog {
 
     $errors = @()
     $presets = [ordered]@{}
+    $retired = @{}
 
     if ($null -eq $Catalog) {
-        return [pscustomobject]@{ IsValid = $false; Message = "DNS catalog is empty."; Presets = $presets }
+        return [pscustomobject]@{ IsValid = $false; Message = "DNS catalog is empty."; Presets = $presets; Retired = $retired }
     }
     if ([int]$Catalog.SchemaVersion -ne 1) {
-        return [pscustomobject]@{ IsValid = $false; Message = "DNS catalog schema version is not supported."; Presets = $presets }
+        return [pscustomobject]@{ IsValid = $false; Message = "DNS catalog schema version is not supported."; Presets = $presets; Retired = $retired }
     }
 
     $providers = @($Catalog.Providers)
     if ($providers.Count -eq 0) {
-        return [pscustomobject]@{ IsValid = $false; Message = "DNS catalog has no providers."; Presets = $presets }
+        return [pscustomobject]@{ IsValid = $false; Message = "DNS catalog has no providers."; Presets = $presets; Retired = $retired }
+    }
+
+    foreach ($entry in @($Catalog.Retired | Where-Object { $_ })) {
+        foreach ($address in @($entry.Addresses)) {
+            $parsed = $null
+            if (-not [System.Net.IPAddress]::TryParse([string]$address, [ref]$parsed)) {
+                $errors += "Retired provider '$($entry.Name)' has invalid address '$address'."
+                continue
+            }
+            $retired[$parsed.ToString()] = [pscustomobject]@{ Name = [string]$entry.Name; Reason = [string]$entry.Reason }
+        }
     }
 
     $seenNames = @{}
-    $allowedCapabilities = @('default', 'dhcp', 'ipv4', 'ipv6', 'doh', 'dot', 'doq', 'public', 'security', 'privacy', 'family', 'ad-blocking')
+    $allowedCapabilities = @('default', 'dhcp', 'ipv4', 'ipv6', 'doh', 'dot', 'doq', 'encrypted-only', 'public', 'security', 'privacy', 'family', 'ad-blocking')
 
     foreach ($provider in $providers) {
         $name = ([string]$provider.Name).Trim()
@@ -7795,6 +7821,16 @@ function ConvertFrom-DnsProviderCatalog {
             }
         }
 
+        foreach ($server in @($ipv4) + @($ipv6)) {
+            $parsed = $null
+            if ([System.Net.IPAddress]::TryParse([string]$server, [ref]$parsed) -and $retired.ContainsKey($parsed.ToString())) {
+                $errors += "Provider '$name' uses retired address '$server'."
+            }
+        }
+
+        if ($capabilities -contains 'encrypted-only' -and [string]::IsNullOrWhiteSpace($doh)) {
+            $errors += "Provider '$name' is encrypted-only but has no DoH template."
+        }
         if (-not [string]::IsNullOrWhiteSpace($doh) -and -not (Test-DohTemplate -Template $doh)) {
             $errors += "Provider '$name' has invalid DoH template."
         }
@@ -7822,10 +7858,10 @@ function ConvertFrom-DnsProviderCatalog {
     }
 
     if ($errors.Count -gt 0) {
-        return [pscustomobject]@{ IsValid = $false; Message = ($errors -join " "); Presets = $presets }
+        return [pscustomobject]@{ IsValid = $false; Message = ($errors -join " "); Presets = $presets; Retired = $retired }
     }
 
-    return [pscustomobject]@{ IsValid = $true; Message = "Loaded $($presets.Count) DNS providers."; Presets = $presets }
+    return [pscustomobject]@{ IsValid = $true; Message = "Loaded $($presets.Count) DNS providers."; Presets = $presets; Retired = $retired }
 }
 
 function Test-DnsProviderEntry {
@@ -7994,6 +8030,7 @@ function Import-DnsPresetCatalog {
         }
 
         $script:DnsPresets = $conversion.Presets
+        $script:RetiredDnsServers = $conversion.Retired
         $script:DnsCatalogStatus = "$($conversion.Message) Catalog hash $($integrity.Hash.Substring(0, 12))."
         Write-OperationLog -Action "DNS catalog" -Result "Loaded" -Detail $script:DnsCatalogStatus
         return $true
@@ -8109,6 +8146,10 @@ function Update-SelectedDnsDisplay {
     } else {
         $script:txtSelectedDnsPrimary.Text = $presetData.Data.Primary
         $script:txtSelectedDnsSecondary.Text = if ($presetData.Data.Secondary) { $presetData.Data.Secondary } else { "Not set" }
+    }
+
+    if (@($presetData.Data.Capabilities) -contains "encrypted-only") {
+        $script:chkDohUdpFallback.IsChecked = $false
     }
 
     # Auto-fill custom fields
@@ -11665,6 +11706,13 @@ function Refresh-ProfileList {
     if ($script:CompactModeEnabled) {
         Apply-CompactMode -Enabled $true
     }
+}
+
+function Update-ProfileDnsWarning {
+    $servers = if ($script:chkProfileDnsDHCP.IsChecked) { @() } else { @($script:txtProfileDns1.Text, $script:txtProfileDns2.Text) }
+    $warning = Get-RetiredDnsWarning -Servers $servers
+    $script:txtProfileDnsWarning.Text = $warning
+    $script:txtProfileDnsWarning.Visibility = if ($warning) { "Visible" } else { "Collapsed" }
 }
 
 function Load-ProfileToEditor {
@@ -15950,6 +15998,11 @@ $lstWifiNetworks.Add_SelectionChanged({
 $lstProfiles.Add_SelectionChanged({
     Load-ProfileToEditor
 })
+
+$txtProfileDns1.Add_TextChanged({ Update-ProfileDnsWarning })
+$txtProfileDns2.Add_TextChanged({ Update-ProfileDnsWarning })
+$chkProfileDnsDHCP.Add_Checked({ Update-ProfileDnsWarning })
+$chkProfileDnsDHCP.Add_Unchecked({ Update-ProfileDnsWarning })
 
 $txtDnsSearch.Add_TextChanged({
     $category = if ($script:cmbDnsCategory.SelectedItem) { $script:cmbDnsCategory.SelectedItem.Content } else { "All Categories" }

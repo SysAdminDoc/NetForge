@@ -14,6 +14,10 @@ All notable changes to NetForge will be documented in this file.
 - Fixed: The IP editor no longer keeps the last adapter's address, mask or gateway when you select an adapter that has none, so Apply can't put them on the wrong adapter.
 - Fixed: A disabled adapter shows its real DHCP or static setting.
 - Fixed: After an apply or a restore, the adapter is read again once. It used to repeat every half second and overwrite what you were typing.
+- Removed: DNS presets that no longer work: Freenom World, Alternate DNS, Mullvad DNS, FreeDNS and puntCAT. The Freenom addresses still answer but now belong to a different company.
+- Added: A warning in the profile editor when a saved profile uses one of those addresses.
+- Fixed: UncensoredDNS and LibreDNS only offer encrypted DNS, so their presets now fill in the DoH and DoT details and can't be applied until DoH is registered without a plain DNS fallback.
+- Fixed: The DNS catalog loads from a copy downloaded from GitHub. Its hash only matched files with Windows line endings, so downloads quietly used the older built-in presets.
 
 ## [v1.58.1] - 2026-09-28
 

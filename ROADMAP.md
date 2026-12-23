@@ -12,13 +12,6 @@ From the 2026-12-23 research pass. Findings, labels and sources are in RESEARCH.
 
 ### P0
 
-- [ ] P0 — Retire DNS presets that are dead or changed owner
-  Why: `80.80.80.80` and `80.80.81.81` now belong to CheckMe S.r.l. and still answer, so the Freenom preset sends lookups to a company the user never chose. Six more presets don't work as offered.
-  Evidence: https://rdap.db.ripe.net/ip/80.80.80.80, https://rdap.arin.net/registry/ip/76.76.19.19, https://mullvad.net/en/help/dns-over-https-and-dns-over-tls, https://blog.uncensoreddns.org/dns-servers/, https://libredns.gr/, https://freedns.zone/en/; no answer from the FreeDNS and puntCAT addresses on 2026-12-23.
-  Touches: `dns-providers.json`, `dns-providers.json.sha256`, the embedded table in `NetForge.ps1` (about 790 to 935), `README.md` 74-78, `tests/NetForge.Tests.ps1`. Remove Freenom World, FreeDNS, puntCAT, Mullvad and Alternate DNS. Mark UncensoredDNS and LibreDNS as encrypted only and add their DoH and DoT endpoints. Add a `Retired` list to the JSON.
-  Acceptance: The removed addresses appear only in the `Retired` list, not in any preset, the embedded table or the README. An encrypted-only preset can't be applied as plain DNS. A saved profile that uses a retired address shows a warning naming the address when it's selected.
-  Complexity: M
-
 ### P1
 
 - [ ] P1 — Read UTF-8 files as UTF-8

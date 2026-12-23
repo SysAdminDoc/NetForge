@@ -66,11 +66,27 @@ Describe 'Background tools, started by <LaunchMode>' -ForEach @(
     }
 }
 
-Describe 'Adapter IP editor' {
+Describe 'DNS, profile and IP editors' {
     BeforeAll {
-        $appPath = New-AppUnderTest -RepoRoot $script:RepoRoot -WorkPath (Join-Path $TestDrive 'app-editor') -DriverPath (Join-Path $PSScriptRoot 'runtime\AdapterEditor.driver.ps1')
+        $appPath = New-AppUnderTest -RepoRoot $script:RepoRoot -WorkPath (Join-Path $TestDrive 'app-editors') -DriverPath (Join-Path $PSScriptRoot 'runtime\Editors.driver.ps1')
         $script:Run = Invoke-AppUnderTest -AppPath $appPath -LaunchMode File
         $script:Run.ExitCode | Should -Be 0 -Because $script:Run.Console
+    }
+
+    It 'fills in an encrypted-only preset and refuses to apply it as plain DNS' {
+        $seen = $script:Run.Report.EncryptedPreset
+        $seen.Template | Should -Be 'https://doh.libredns.gr/dns-query'
+        $seen.DotHost | Should -Be 'dot.libredns.gr:853'
+        $seen.UdpFallback | Should -BeFalse
+        $seen.CanApply | Should -BeFalse
+        $seen.Message | Should -Match '116\.202\.176\.26'
+    }
+
+    It 'warns when the selected profile uses a retired DNS address' {
+        $script:Run.Report.RetiredDns.Visible | Should -BeTrue
+        $script:Run.Report.RetiredDns.Warning | Should -Match '^80\.80\.80\.80 is no longer Freenom World'
+        $script:Run.Report.CurrentDns.Visible | Should -BeFalse
+        $script:Run.Report.RetiredDnsUnused.Visible | Should -BeFalse
     }
 
     It 'shows <Address>/<Prefix> via <Gateway> after switching to <Case>' -ForEach @(
