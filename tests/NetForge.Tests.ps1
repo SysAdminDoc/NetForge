@@ -1388,8 +1388,9 @@ Describe 'Static route helpers' {
     }
 
     It 'formats manual static route rows' {
-        Test-ManualRouteRow -Route ([pscustomobject]@{ RouteProtocol = 'NetMgmt' }) | Should -BeTrue
-        Test-ManualRouteRow -Route ([pscustomobject]@{ RouteProtocol = 'Local' }) | Should -BeFalse
+        Test-ManualRouteRow -Route ([pscustomobject]@{ Protocol = 'NetMgmt'; ValidLifetime = [timespan]::MaxValue }) | Should -BeTrue
+        Test-ManualRouteRow -Route ([pscustomobject]@{ Protocol = 'Local'; ValidLifetime = [timespan]::MaxValue }) | Should -BeFalse
+        Test-ManualRouteRow -Route ([pscustomobject]@{ Protocol = 'NetMgmt'; ValidLifetime = [timespan]::FromHours(8) }) | Should -BeFalse -Because 'a route from a DHCP lease runs out'
 
         $report = Format-StaticRouteRows -Routes @(
             [pscustomobject]@{ DestinationPrefix = '10.20.0.0/16'; NextHop = '192.168.1.1'; RouteMetric = 25 },
@@ -3790,7 +3791,7 @@ Describe 'Adapter connection kind classification' {
 
 Describe 'Adapter display snapshot' {
     BeforeAll {
-        Import-NetForgeFunction -Name @('Get-AdapterDisplaySnapshot')
+        Import-NetForgeFunction -Name @('Get-AdapterDisplaySnapshot', 'Test-ManualRouteRow')
     }
 
     BeforeEach {
@@ -3808,8 +3809,8 @@ Describe 'Adapter display snapshot' {
         }
         Mock Get-NetRoute {
             @(
-                [pscustomobject]@{ DestinationPrefix = '0.0.0.0/0'; NextHop = '192.168.1.1'; RouteProtocol = 'Dhcp' },
-                [pscustomobject]@{ DestinationPrefix = '::/0'; NextHop = 'fe80::1'; RouteProtocol = 'NetMgmt' }
+                [pscustomobject]@{ DestinationPrefix = '0.0.0.0/0'; NextHop = '192.168.1.1'; Protocol = 'NetMgmt'; ValidLifetime = [timespan]::FromHours(8) },
+                [pscustomobject]@{ DestinationPrefix = '::/0'; NextHop = 'fe80::1'; Protocol = 'NetMgmt'; ValidLifetime = [timespan]::MaxValue }
             )
         }
         Mock Get-DnsClientServerAddress {
@@ -3849,6 +3850,10 @@ Describe 'Network snapshot restore planning' {
             'Test-ValidIPv4PrefixLength',
             'Test-ValidIPv6Address',
             'Test-ValidIPv6PrefixLength',
+            'Test-ManualRouteRow',
+            'Get-ReplaceableAddressRows',
+            'Get-DefaultRouteRows',
+            'Set-AdapterStaticAddresses',
             'Get-NetworkSnapshotRestorePlan',
             'Restore-NetworkSnapshot'
         )
@@ -4018,6 +4023,203 @@ Describe 'Network mutation control flow' {
         $result | Should -BeFalse
         Should -Invoke Update-Status -Times 1 -ParameterFilter { $Message -match 'restore failed' }
         Should -Invoke Write-OperationLog -Times 1 -ParameterFilter { $Result -eq 'RollbackFailed' -and $Detail -match 'mutation failed' }
+    }
+}
+
+Describe 'Static address apply' {
+    BeforeAll {
+        Import-NetForgeFunction -Name @(
+            'Test-ValidIP',
+            'Test-ValidIPv4Address',
+            'Test-ValidIPv4PrefixLength',
+            'Test-ValidIPv6Address',
+            'Test-ValidIPv6PrefixLength',
+            'Test-ManualRouteRow',
+            'Get-ReplaceableAddressRows',
+            'Get-DefaultRouteRows',
+            'Wait-WithResponsiveWindow',
+            'Wait-AddressCheck',
+            'Set-AdapterStaticAddresses',
+            'Get-NetworkSnapshotRestorePlan',
+            'Restore-NetworkSnapshot',
+            'Register-LastNetworkSnapshot',
+            'Get-AdapterNetworkSnapshot',
+            'Invoke-NetworkMutation',
+            'Invoke-AdapterIPTarget',
+            'Get-AddressRemovalList',
+            'Get-AddressRemovalText'
+        )
+
+        function New-TestAddress {
+            param($IPAddress, $PrefixLength = 24, $PrefixOrigin = 'Manual', $AddressState = 'Preferred', $AddressFamily = 'IPv4')
+            [pscustomobject]@{ InterfaceIndex = 7; IPAddress = $IPAddress; PrefixLength = $PrefixLength; PrefixOrigin = $PrefixOrigin; AddressState = $AddressState; AddressFamily = $AddressFamily }
+        }
+        function New-TestRoute {
+            param($NextHop, $RouteMetric = 256, [timespan]$ValidLifetime = [timespan]::MaxValue, $DestinationPrefix = '0.0.0.0/0')
+            [pscustomobject]@{ InterfaceIndex = 7; DestinationPrefix = $DestinationPrefix; NextHop = $NextHop; RouteMetric = $RouteMetric; Protocol = 'NetMgmt'; ValidLifetime = $ValidLifetime }
+        }
+        function New-TestTarget {
+            param($IPAddress = '10.0.0.50', $PrefixLength = 24, $Gateway = '10.0.0.1', [bool]$UseDHCP = $false)
+            [pscustomobject]@{ UseDHCP = $UseDHCP; IPAddress = $IPAddress; PrefixLength = $PrefixLength; Gateway = $Gateway; ConfigureIPv6 = $false }
+        }
+        function Get-ConfiguredAddress { @($script:FakeAddresses | ForEach-Object { "$($_.IPAddress)/$($_.PrefixLength)" }) }
+    }
+
+    BeforeEach {
+        # A stand-in adapter that keeps its addresses and routes, and logs each change in order.
+        $script:FakeDhcp = 'Disabled'
+        $script:FakeAddresses = @((New-TestAddress '10.0.0.5'), (New-TestAddress '192.168.50.5'))
+        $script:FakeRoutes = @(New-TestRoute '10.0.0.254')
+        $script:FakeNewState = 'Preferred'
+        $script:FakeChanges = New-Object System.Collections.ArrayList
+        $script:NetworkApplyNotes = @()
+        $script:NetworkChangeRunning = $false
+        $script:FakeAdapter = [pscustomobject]@{ Name = 'Ethernet'; ifIndex = 7 }
+
+        Mock Get-NetAdapter { $script:FakeAdapter }
+        Mock Get-NetIPInterface { [pscustomobject]@{ AddressFamily = 'IPv4'; Dhcp = $script:FakeDhcp } }
+        Mock Set-NetIPInterface { $script:FakeDhcp = [string]$Dhcp; [void]$script:FakeChanges.Add("dhcp $Dhcp") }
+        Mock Get-NetIPAddress { $script:FakeAddresses | Where-Object { -not $AddressFamily -or $_.AddressFamily -eq [string]$AddressFamily } }
+        Mock New-NetIPAddress {
+            if ($IPAddress -eq '10.0.0.13') { throw 'Invalid parameter' }
+            $script:FakeAddresses += New-TestAddress $IPAddress $PrefixLength 'Manual' $script:FakeNewState
+            [void]$script:FakeChanges.Add("add $IPAddress")
+        }
+        Mock Set-NetIPAddress {
+            $address = $IPAddress[0]; $prefix = $PrefixLength
+            $script:FakeAddresses | Where-Object { $_.IPAddress -eq $address } | ForEach-Object { $_.PrefixLength = $prefix }
+            [void]$script:FakeChanges.Add("prefix $address")
+        }
+        # Plain functions, because the real ones take only CIM objects from the pipeline.
+        function Remove-NetIPAddress {
+            [CmdletBinding()]
+            param([Parameter(ValueFromPipeline)]$InputObject, $InterfaceIndex, $IPAddress, $Confirm)
+            process {
+                $address = if ($InputObject) { $InputObject.IPAddress } else { $IPAddress }
+                $script:FakeAddresses = @($script:FakeAddresses | Where-Object { $_.IPAddress -ne $address })
+                [void]$script:FakeChanges.Add("remove $address")
+            }
+        }
+        Mock Get-NetRoute { $script:FakeRoutes | Where-Object { $_.DestinationPrefix -eq $DestinationPrefix[0] } }
+        Mock New-NetRoute { $script:FakeRoutes += New-TestRoute $NextHop; [void]$script:FakeChanges.Add("route $NextHop") }
+        function Remove-NetRoute {
+            [CmdletBinding()]
+            param([Parameter(ValueFromPipeline)]$InputObject, $InterfaceIndex, $DestinationPrefix, $NextHop, $Confirm)
+            process {
+                $hop = if ($InputObject) { $InputObject.NextHop } else { $NextHop }
+                $script:FakeRoutes = @($script:FakeRoutes | Where-Object { $_.NextHop -ne $hop })
+                [void]$script:FakeChanges.Add("unroute $hop")
+            }
+        }
+        Mock Set-DnsClientServerAddress {}
+        Mock Get-AdapterNetworkSnapshot {
+            [pscustomobject]@{
+                CapturedAt = 'now'; InterfaceIndex = 7; Dhcp = $script:FakeDhcp
+                IPv4Addresses = @($script:FakeAddresses | Select-Object IPAddress, PrefixLength, PrefixOrigin)
+                DefaultRoutes = @($script:FakeRoutes | Select-Object NextHop, RouteMetric, @{ n = 'Manual'; e = { $_.ValidLifetime -eq [timespan]::MaxValue } })
+                IPv6Addresses = @(); IPv6DefaultRoutes = @(); DnsAutomatic = $true; StaticDnsServers = @(); Environment = $null
+            }
+        }
+        function Write-OperationLog {}
+        function Update-Status { param($Message, $Type) $script:FakeStatus = $Message }
+        function Show-RestoreSnapshotButtonState {}
+    }
+
+    It 'adds the new address and gateway before it takes the old ones off' {
+        Invoke-AdapterIPTarget -Adapter $script:FakeAdapter -Target (New-TestTarget)
+
+        Get-ConfiguredAddress | Should -Be @('10.0.0.50/24')
+        @($script:FakeRoutes.NextHop) | Should -Be @('10.0.0.1')
+        $changes = @($script:FakeChanges)
+        $lastAddition = [Math]::Max($changes.IndexOf('add 10.0.0.50'), $changes.IndexOf('route 10.0.0.1'))
+        $changes.IndexOf('remove 10.0.0.5') | Should -BeGreaterThan $lastAddition
+        $changes.IndexOf('unroute 10.0.0.254') | Should -BeGreaterThan $lastAddition
+    }
+
+    It 'leaves the original addresses in place when the new one cannot be added' {
+        { Invoke-AdapterIPTarget -Adapter $script:FakeAdapter -Target (New-TestTarget -IPAddress '10.0.0.13') } | Should -Throw 'Invalid parameter'
+
+        Get-ConfiguredAddress | Should -Be @('10.0.0.5/24', '192.168.50.5/24')
+        @($script:FakeRoutes.NextHop) | Should -Be @('10.0.0.254')
+    }
+
+    It 'restores the previous addresses and names the one another device has' {
+        $script:FakeNewState = 'Duplicate'
+
+        $applied = Invoke-NetworkMutation -Adapter $script:FakeAdapter -ActionName 'Apply IP configuration' -Quiet -ScriptBlock {
+            Invoke-AdapterIPTarget -Adapter $script:FakeAdapter -Target (New-TestTarget)
+        }
+
+        $applied | Should -BeFalse
+        Get-ConfiguredAddress | Should -Be @('10.0.0.5/24', '192.168.50.5/24')
+        @($script:FakeRoutes.NextHop) | Should -Be @('10.0.0.254')
+        $script:FakeStatus | Should -Match '10\.0\.0\.50 is already in use'
+        $script:FakeStatus | Should -Match 'restored'
+    }
+
+    It 'changes only the prefix when the address is already there' {
+        Invoke-AdapterIPTarget -Adapter $script:FakeAdapter -Target (New-TestTarget -IPAddress '10.0.0.5' -PrefixLength 16 -Gateway '10.0.0.254')
+
+        Get-ConfiguredAddress | Should -Be @('10.0.0.5/16')
+        @($script:FakeChanges) | Should -Not -Contain 'remove 10.0.0.5'
+        @($script:FakeChanges) | Should -Not -Contain 'unroute 10.0.0.254'
+    }
+
+    It 'says so when Windows has not finished the check in time' {
+        $script:FakeNewState = 'Tentative'
+        $script:FakeAddresses += New-TestAddress '10.0.0.60' 24 'Manual' 'Tentative'
+
+        $unchecked = Wait-AddressCheck -InterfaceIndex 7 -IPAddress '10.0.0.60' -TimeoutMilliseconds 300
+        $unchecked | Should -Be '10.0.0.60'
+
+        Mock Wait-AddressCheck { '10.0.0.50' }
+        Invoke-AdapterIPTarget -Adapter $script:FakeAdapter -Target (New-TestTarget)
+        $script:NetworkApplyNotes -join ' ' | Should -Match '10\.0\.0\.50'
+        Get-ConfiguredAddress | Should -Be @('10.0.0.50/24')
+    }
+
+    It 'names every address an apply will remove' {
+        $script:FakeAddresses += New-TestAddress '10.0.0.99' 24 'Dhcp'
+        $script:FakeAddresses += New-TestAddress '169.254.10.10' 16 'WellKnown'
+
+        Get-AddressRemovalList -Adapter $script:FakeAdapter -Target (New-TestTarget -IPAddress '10.0.0.5') |
+            Should -Be @('192.168.50.5/24', '10.0.0.99/24 (from DHCP)')
+        Get-AddressRemovalList -Adapter $script:FakeAdapter -Target (New-TestTarget -UseDHCP $true) |
+            Should -Be @('10.0.0.5/24', '192.168.50.5/24')
+
+        $script:FakeAddresses = @(New-TestAddress '10.0.0.5')
+        Get-AddressRemovalText -Adapter $script:FakeAdapter -Target (New-TestTarget -IPAddress '10.0.0.5') | Should -Be ''
+        Get-AddressRemovalText -Adapter $script:FakeAdapter -Target (New-TestTarget) | Should -Match '10\.0\.0\.5/24'
+    }
+
+    It 'keeps the gateway a DHCP lease brought when DHCP is applied again' {
+        $script:FakeDhcp = 'Enabled'
+        $script:FakeAddresses = @(New-TestAddress '10.0.0.99' 24 'Dhcp')
+        $script:FakeRoutes = @(New-TestRoute '10.0.0.1' 0 ([timespan]::FromHours(8)))
+
+        Invoke-AdapterIPTarget -Adapter $script:FakeAdapter -Target (New-TestTarget -UseDHCP $true)
+
+        Get-ConfiguredAddress | Should -Be @('10.0.0.99/24')
+        @($script:FakeRoutes.NextHop) | Should -Be @('10.0.0.1')
+    }
+
+    It 'does not start a second change while one is still running' {
+        $script:InnerResult = $null
+
+        $outer = Invoke-NetworkMutation -Adapter $script:FakeAdapter -ActionName 'First' -Quiet -ScriptBlock {
+            $script:InnerResult = Invoke-NetworkMutation -Adapter $script:FakeAdapter -ActionName 'Second' -Quiet -ScriptBlock { throw 'must not run' }
+        }
+
+        $outer | Should -BeTrue
+        $script:InnerResult | Should -BeFalse
+        $script:FakeStatus | Should -Match "Second wasn't started"
+        Invoke-NetworkMutation -Adapter $script:FakeAdapter -ActionName 'Third' -Quiet -ScriptBlock { } | Should -BeTrue
+    }
+
+    It 'accepts only complete IPv4 addresses' {
+        Test-ValidIPv4Address -IP '192.168.1.20' | Should -BeTrue
+        Test-ValidIPv4Address -IP '192.168.1' | Should -BeFalse -Because '.NET reads it as 192.168.0.1'
+        Test-ValidIPv4Address -IP '010.0.0.1' | Should -BeFalse -Because '.NET reads it as 8.0.0.1'
     }
 }
 

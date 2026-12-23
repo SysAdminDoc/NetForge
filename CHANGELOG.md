@@ -40,6 +40,11 @@ All notable changes to NetForge will be documented in this file.
 - When the adapter you picked for the app interface guard is unplugged, the list goes empty until it's back or you pick another one. It used to fall back to the first adapter.
 - The public IP lookup gives up on a server after 5 seconds.
 - Closing NetForge waits up to 10 seconds for a Wi-Fi connection or Discord message it has already started, and the temporary file holding a Wi-Fi password is always deleted.
+- Applying a static address now adds the new one first and removes the old ones only after Windows has checked it for a conflict. If another device already uses the address, NetForge puts your previous settings back and names the address.
+- The confirmation for an IP or profile change lists every address that will be removed.
+- Switching to DHCP no longer removes the gateway that came with the lease.
+- A second network change can't start while one is still running.
+- Short or zero-padded IPv4 addresses such as 192.168.1 are rejected. Windows reads them as a different address.
 
 ## [v1.58.1] - 2026-09-28
 

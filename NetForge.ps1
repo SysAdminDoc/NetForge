@@ -169,6 +169,8 @@ $script:LastAutoApplySignature = ""
 $script:LastAutoApplyAttemptKey = ""
 $script:LastScheduledProfileKey = ""
 $script:LastNetworkSnapshot = $null
+$script:NetworkChangeRunning = $false
+$script:NetworkApplyNotes = @()
 $script:LastProfileLoadWarnings = @()
 $script:ShownProfileLoadWarnings = ""
 $script:AutoProfileTimer = $null
@@ -3628,8 +3630,9 @@ function Test-ValidIPv4Address {
 
     if ([string]::IsNullOrWhiteSpace($IP)) { return $false }
     try {
+        # .NET reads "192.168.1" as 192.168.0.1 and "010.0.0.1" as 8.0.0.1, so take only the full form.
         $parsed = [System.Net.IPAddress]::Parse($IP)
-        return ($parsed.AddressFamily -eq [System.Net.Sockets.AddressFamily]::InterNetwork)
+        return ($parsed.AddressFamily -eq [System.Net.Sockets.AddressFamily]::InterNetwork -and $parsed.ToString() -eq $IP)
     } catch {
         return $false
     }
@@ -3761,8 +3764,7 @@ function Get-AdapterNetworkSnapshot {
     }
 
     $ipInterface = Get-NetIPInterface -InterfaceIndex $Adapter.ifIndex -AddressFamily IPv4 -ErrorAction Stop | Select-Object -First 1
-    $addresses = @(Get-NetIPAddress -InterfaceIndex $Adapter.ifIndex -AddressFamily IPv4 -ErrorAction SilentlyContinue |
-        Where-Object { $_.IPAddress -notlike "169.254.*" -and $_.IPAddress -ne "127.0.0.1" } |
+    $addresses = @(Get-ReplaceableAddressRows -InterfaceIndex $Adapter.ifIndex -AddressFamily IPv4 |
         ForEach-Object {
             [pscustomobject]@{
                 IPAddress = $_.IPAddress
@@ -3771,8 +3773,7 @@ function Get-AdapterNetworkSnapshot {
             }
         })
 
-    $ipv6Addresses = @(Get-NetIPAddress -InterfaceIndex $Adapter.ifIndex -AddressFamily IPv6 -ErrorAction SilentlyContinue |
-        Where-Object { $_.PrefixOrigin -eq "Manual" -and $_.IPAddress -ne "::1" -and $_.IPAddress -notlike "fe80:*" } |
+    $ipv6Addresses = @(Get-ReplaceableAddressRows -InterfaceIndex $Adapter.ifIndex -AddressFamily IPv6 |
         ForEach-Object {
             [pscustomobject]@{
                 IPAddress = $_.IPAddress
@@ -3781,16 +3782,16 @@ function Get-AdapterNetworkSnapshot {
             }
         })
 
-    $routes = @(Get-NetRoute -InterfaceIndex $Adapter.ifIndex -DestinationPrefix "0.0.0.0/0" -ErrorAction SilentlyContinue |
+    $routes = @(Get-DefaultRouteRows -InterfaceIndex $Adapter.ifIndex -AddressFamily IPv4 |
         ForEach-Object {
             [pscustomobject]@{
                 NextHop = $_.NextHop
                 RouteMetric = $_.RouteMetric
+                Manual = (Test-ManualRouteRow -Route $_)
             }
         })
 
-    $ipv6Routes = @(Get-NetRoute -InterfaceIndex $Adapter.ifIndex -DestinationPrefix "::/0" -ErrorAction SilentlyContinue |
-        Where-Object { (-not $_.PSObject.Properties["RouteProtocol"]) -or [string]$_.RouteProtocol -eq "NetMgmt" } |
+    $ipv6Routes = @(Get-DefaultRouteRows -InterfaceIndex $Adapter.ifIndex -AddressFamily IPv6 |
         ForEach-Object {
             [pscustomobject]@{
                 NextHop = $_.NextHop
@@ -3842,6 +3843,156 @@ function Show-RestoreSnapshotButtonState {
     }
 }
 
+function Get-ReplaceableAddressRows {
+    param(
+        [int]$InterfaceIndex,
+        [string]$AddressFamily
+    )
+
+    # Windows adds and drops 169.254.x.x and fe80:: addresses by itself, so NetForge leaves them alone.
+    return @(Get-NetIPAddress -InterfaceIndex $InterfaceIndex -AddressFamily $AddressFamily -ErrorAction SilentlyContinue |
+        Where-Object {
+            if ($AddressFamily -eq "IPv6") {
+                $_.PrefixOrigin -eq "Manual" -and $_.IPAddress -ne "::1" -and $_.IPAddress -notlike "fe80:*"
+            } else {
+                $_.IPAddress -notlike "169.254.*" -and $_.IPAddress -ne "127.0.0.1"
+            }
+        })
+}
+
+function Get-DefaultRouteRows {
+    param(
+        [int]$InterfaceIndex,
+        [string]$AddressFamily
+    )
+
+    $prefix = if ($AddressFamily -eq "IPv6") { "::/0" } else { "0.0.0.0/0" }
+    return @(Get-NetRoute -InterfaceIndex $InterfaceIndex -DestinationPrefix $prefix -ErrorAction SilentlyContinue |
+        Where-Object { $AddressFamily -ne "IPv6" -or (Test-ManualRouteRow -Route $_) })
+}
+
+function Wait-WithResponsiveWindow {
+    param([int]$Milliseconds)
+
+    $dispatcher = if ($window) { $window.Dispatcher } else { $null }
+    if ($null -eq $script:WindowLoop -or $null -eq $dispatcher -or -not $dispatcher.CheckAccess() -or $dispatcher.HasShutdownStarted) {
+        Start-Sleep -Milliseconds $Milliseconds
+        return
+    }
+
+    $frame = New-Object System.Windows.Threading.DispatcherFrame
+    $timer = New-Object System.Windows.Threading.DispatcherTimer
+    $timer.Interval = [TimeSpan]::FromMilliseconds($Milliseconds)
+    $timer.Tag = $frame
+    $timer.Add_Tick({
+        param($sender, $e)
+        $sender.Stop()
+        $sender.Tag.Continue = $false
+    })
+    $timer.Start()
+    [System.Windows.Threading.Dispatcher]::PushFrame($frame)
+}
+
+function Wait-AddressCheck {
+    param(
+        [int]$InterfaceIndex,
+        [string[]]$IPAddress,
+        [int]$TimeoutMilliseconds = 5000
+    )
+
+    # Windows asks the network whether another device already has a new address. Until it knows,
+    # the address is Tentative. Returns the addresses that were still unchecked at the timeout.
+    $stopwatch = [System.Diagnostics.Stopwatch]::StartNew()
+    while ($true) {
+        $states = @{}
+        foreach ($row in @(Get-NetIPAddress -InterfaceIndex $InterfaceIndex -ErrorAction SilentlyContinue)) {
+            $states[[string]$row.IPAddress] = [string]$row.AddressState
+        }
+
+        $duplicate = @($IPAddress | Where-Object { $states[$_] -eq "Duplicate" })
+        if ($duplicate.Count -gt 0) {
+            throw "$($duplicate -join ', ') is already in use by another device on this network."
+        }
+
+        $unchecked = @($IPAddress | Where-Object { $states[$_] -notin @("Preferred", "Deprecated") })
+        if ($unchecked.Count -eq 0 -or $stopwatch.ElapsedMilliseconds -ge $TimeoutMilliseconds) {
+            return $unchecked
+        }
+        Wait-WithResponsiveWindow -Milliseconds 200
+    }
+}
+
+function Set-AdapterStaticAddresses {
+    param(
+        [int]$InterfaceIndex,
+        [ValidateSet("IPv4", "IPv6")]
+        [string]$AddressFamily,
+        [object[]]$Addresses,
+        [object[]]$Gateways,
+        [switch]$SkipAddressCheck
+    )
+
+    # The new addresses go on and pass the duplicate check first. The old ones come off only after
+    # that, so a failed or conflicting address leaves the adapter as it was.
+    # Windows lists IPv6 addresses in their short form, so compare that form.
+    $Addresses = @($Addresses | Where-Object { $null -ne $_ } | ForEach-Object {
+        [pscustomobject]@{ IPAddress = [System.Net.IPAddress]::Parse($_.IPAddress).ToString(); PrefixLength = [int]$_.PrefixLength }
+    })
+    $Gateways = @($Gateways | Where-Object { $null -ne $_ -and -not [string]::IsNullOrWhiteSpace($_.NextHop) } | ForEach-Object {
+        [pscustomobject]@{ NextHop = [System.Net.IPAddress]::Parse($_.NextHop).ToString(); RouteMetric = $_.RouteMetric }
+    })
+    $wanted = @($Addresses | ForEach-Object { $_.IPAddress })
+    $current = Get-ReplaceableAddressRows -InterfaceIndex $InterfaceIndex -AddressFamily $AddressFamily
+
+    $added = @()
+    foreach ($address in $Addresses) {
+        $existing = $current | Where-Object { $_.IPAddress -eq $address.IPAddress } | Select-Object -First 1
+        if ($existing -and $existing.PrefixOrigin -eq "Manual") {
+            if ([int]$existing.PrefixLength -ne [int]$address.PrefixLength) {
+                Set-NetIPAddress -InterfaceIndex $InterfaceIndex -IPAddress $address.IPAddress -PrefixLength $address.PrefixLength -ErrorAction Stop
+            }
+            continue
+        }
+        if ($existing) {
+            # The same address from DHCP. It has to go before it can be added as a fixed one.
+            Remove-NetIPAddress -InterfaceIndex $InterfaceIndex -IPAddress $address.IPAddress -Confirm:$false -ErrorAction SilentlyContinue
+        }
+        $null = New-NetIPAddress -InterfaceIndex $InterfaceIndex -IPAddress $address.IPAddress -PrefixLength $address.PrefixLength -ErrorAction Stop
+        $added += $address.IPAddress
+    }
+
+    $unchecked = @(if ($added.Count -gt 0 -and -not $SkipAddressCheck) { Wait-AddressCheck -InterfaceIndex $InterfaceIndex -IPAddress $added })
+    if ($unchecked.Count -gt 0) {
+        $script:NetworkApplyNotes += "Windows hasn't checked $($unchecked -join ', ') for a conflict yet."
+    }
+
+    $currentRoutes = Get-DefaultRouteRows -InterfaceIndex $InterfaceIndex -AddressFamily $AddressFamily
+    $prefix = if ($AddressFamily -eq "IPv6") { "::/0" } else { "0.0.0.0/0" }
+    foreach ($gateway in $Gateways) {
+        $existing = $currentRoutes | Where-Object { $_.NextHop -eq $gateway.NextHop } | Select-Object -First 1
+        if ($existing -and (Test-ManualRouteRow -Route $existing)) {
+            if ($null -ne $gateway.RouteMetric -and [int]$existing.RouteMetric -ne [int]$gateway.RouteMetric) {
+                Set-NetRoute -InterfaceIndex $InterfaceIndex -DestinationPrefix $prefix -NextHop $gateway.NextHop -RouteMetric $gateway.RouteMetric -Confirm:$false -ErrorAction Stop
+            }
+            continue
+        }
+        if ($existing) {
+            Remove-NetRoute -InterfaceIndex $InterfaceIndex -DestinationPrefix $prefix -NextHop $gateway.NextHop -Confirm:$false -ErrorAction SilentlyContinue
+        }
+        $routeParams = @{ InterfaceIndex = $InterfaceIndex; DestinationPrefix = $prefix; NextHop = $gateway.NextHop; ErrorAction = "Stop" }
+        if ($null -ne $gateway.RouteMetric) { $routeParams.RouteMetric = $gateway.RouteMetric }
+        $null = New-NetRoute @routeParams
+    }
+
+    $gatewayAddresses = @($Gateways | ForEach-Object { $_.NextHop })
+    Get-DefaultRouteRows -InterfaceIndex $InterfaceIndex -AddressFamily $AddressFamily |
+        Where-Object { $_.NextHop -notin $gatewayAddresses } |
+        Remove-NetRoute -Confirm:$false -ErrorAction SilentlyContinue
+    Get-ReplaceableAddressRows -InterfaceIndex $InterfaceIndex -AddressFamily $AddressFamily |
+        Where-Object { $_.IPAddress -notin $wanted } |
+        Remove-NetIPAddress -Confirm:$false -ErrorAction SilentlyContinue
+}
+
 function Register-LastNetworkSnapshot {
     param([pscustomobject]$Snapshot)
 
@@ -3870,6 +4021,7 @@ function Get-NetworkSnapshotRestorePlan {
             $ipv4Addresses += [pscustomobject]@{
                 IPAddress = [string]$address.IPAddress
                 PrefixLength = $prefixLength
+                Manual = ([string]$address.PrefixOrigin -eq "Manual")
             }
         }
     }
@@ -3885,6 +4037,7 @@ function Get-NetworkSnapshotRestorePlan {
         $ipv4Routes += [pscustomobject]@{
             NextHop = [string]$route.NextHop
             RouteMetric = $routeMetric
+            Manual = [bool]$route.Manual
         }
     }
 
@@ -3944,60 +4097,23 @@ function Restore-NetworkSnapshot {
     try {
         $adapter = Get-NetAdapter -InterfaceIndex $plan.InterfaceIndex -ErrorAction Stop
 
-        Get-NetIPAddress -InterfaceIndex $plan.InterfaceIndex -AddressFamily IPv4 -ErrorAction SilentlyContinue |
-            Where-Object { $_.IPAddress -notlike "169.254.*" -and $_.IPAddress -ne "127.0.0.1" } |
-            Remove-NetIPAddress -Confirm:$false -ErrorAction SilentlyContinue
-
-        Get-NetRoute -InterfaceIndex $plan.InterfaceIndex -DestinationPrefix "0.0.0.0/0" -ErrorAction SilentlyContinue |
-            Remove-NetRoute -Confirm:$false -ErrorAction SilentlyContinue
-
         if ($plan.DhcpEnabled) {
             Set-NetIPInterface -InterfaceIndex $plan.InterfaceIndex -AddressFamily IPv4 -Dhcp Enabled -ErrorAction Stop
+            # The lease brings its own address and gateway, so only what was typed in since then goes.
+            $keepAddresses = @($plan.IPv4Addresses | Where-Object { $_.Manual } | ForEach-Object { $_.IPAddress })
+            $keepGateways = @($plan.IPv4DefaultRoutes | Where-Object { $_.Manual } | ForEach-Object { $_.NextHop })
+            Get-ReplaceableAddressRows -InterfaceIndex $plan.InterfaceIndex -AddressFamily IPv4 |
+                Where-Object { $_.PrefixOrigin -eq "Manual" -and $_.IPAddress -notin $keepAddresses } |
+                Remove-NetIPAddress -Confirm:$false -ErrorAction SilentlyContinue
+            Get-DefaultRouteRows -InterfaceIndex $plan.InterfaceIndex -AddressFamily IPv4 |
+                Where-Object { (Test-ManualRouteRow -Route $_) -and $_.NextHop -notin $keepGateways } |
+                Remove-NetRoute -Confirm:$false -ErrorAction SilentlyContinue
         } else {
             Set-NetIPInterface -InterfaceIndex $plan.InterfaceIndex -AddressFamily IPv4 -Dhcp Disabled -ErrorAction Stop
-
-            foreach ($address in @($plan.IPv4Addresses)) {
-                New-NetIPAddress -InterfaceIndex $plan.InterfaceIndex -IPAddress $address.IPAddress -PrefixLength $address.PrefixLength -ErrorAction Stop | Out-Null
-            }
-
-            foreach ($route in @($plan.IPv4DefaultRoutes)) {
-                $routeParams = @{
-                    InterfaceIndex = $plan.InterfaceIndex
-                    DestinationPrefix = "0.0.0.0/0"
-                    NextHop = $route.NextHop
-                    ErrorAction = "Stop"
-                }
-                if ($null -ne $route.RouteMetric) {
-                    $routeParams.RouteMetric = $route.RouteMetric
-                }
-                New-NetRoute @routeParams | Out-Null
-            }
+            Set-AdapterStaticAddresses -InterfaceIndex $plan.InterfaceIndex -AddressFamily IPv4 -Addresses $plan.IPv4Addresses -Gateways $plan.IPv4DefaultRoutes -SkipAddressCheck
         }
 
-        Get-NetIPAddress -InterfaceIndex $plan.InterfaceIndex -AddressFamily IPv6 -ErrorAction SilentlyContinue |
-            Where-Object { $_.PrefixOrigin -eq "Manual" -and $_.IPAddress -ne "::1" -and $_.IPAddress -notlike "fe80:*" } |
-            Remove-NetIPAddress -Confirm:$false -ErrorAction SilentlyContinue
-
-        Get-NetRoute -InterfaceIndex $plan.InterfaceIndex -DestinationPrefix "::/0" -ErrorAction SilentlyContinue |
-            Where-Object { (-not $_.PSObject.Properties["RouteProtocol"]) -or [string]$_.RouteProtocol -eq "NetMgmt" } |
-            Remove-NetRoute -Confirm:$false -ErrorAction SilentlyContinue
-
-        foreach ($address in @($plan.IPv6Addresses)) {
-            New-NetIPAddress -InterfaceIndex $plan.InterfaceIndex -IPAddress $address.IPAddress -PrefixLength $address.PrefixLength -ErrorAction Stop | Out-Null
-        }
-
-        foreach ($route in @($plan.IPv6DefaultRoutes)) {
-            $routeParams = @{
-                InterfaceIndex = $plan.InterfaceIndex
-                DestinationPrefix = "::/0"
-                NextHop = $route.NextHop
-                ErrorAction = "Stop"
-            }
-            if ($null -ne $route.RouteMetric) {
-                $routeParams.RouteMetric = $route.RouteMetric
-            }
-            New-NetRoute @routeParams | Out-Null
-        }
+        Set-AdapterStaticAddresses -InterfaceIndex $plan.InterfaceIndex -AddressFamily IPv6 -Addresses $plan.IPv6Addresses -Gateways $plan.IPv6DefaultRoutes -SkipAddressCheck
 
         if ($plan.ResetDns) {
             Set-DnsClientServerAddress -InterfaceIndex $plan.InterfaceIndex -ResetServerAddresses -ErrorAction Stop
@@ -4027,6 +4143,11 @@ function Restore-NetworkSnapshot {
 }
 
 function Invoke-RestoreLastNetworkState {
+    if ($script:NetworkChangeRunning) {
+        Update-Status "Another network change is still running. Try the restore again in a few seconds." -Type Warning
+        return
+    }
+
     $result = Restore-NetworkSnapshot -Snapshot $script:LastNetworkSnapshot
     if ($result.Restored) {
         Update-Status $result.Message -Type Success
@@ -4045,7 +4166,15 @@ function Invoke-NetworkMutation {
         [switch]$Quiet
     )
 
+    # The window keeps working while an address is checked, so a second change could start in between.
+    if ($script:NetworkChangeRunning) {
+        Update-Status "$ActionName wasn't started. Another network change is still running." -Type Warning
+        return $false
+    }
+
     $snapshot = $null
+    $script:NetworkChangeRunning = $true
+    $script:NetworkApplyNotes = @()
 
     try {
         $snapshot = Get-AdapterNetworkSnapshot -Adapter $Adapter -Reason $ActionName
@@ -4068,7 +4197,7 @@ function Invoke-NetworkMutation {
 
         $restoreResult = Restore-NetworkSnapshot -Snapshot $snapshot
         if ($restoreResult.Restored) {
-            Update-Status "$ActionName failed; previous network state restored" -Type Error
+            Update-Status "$ActionName failed; previous network state restored. $changeError" -Type Error
             Write-OperationLog -Action $ActionName -Result "RolledBack" -Detail "$changeError; $($restoreResult.Message)"
             if (-not $Quiet) {
                 Show-MessageBox -Message "$ActionName failed:`n$changeError`n`nPrevious network state was restored." -Title "Network Change Rolled Back" -Icon Error
@@ -4082,6 +4211,8 @@ function Invoke-NetworkMutation {
         }
 
         return $false
+    } finally {
+        $script:NetworkChangeRunning = $false
     }
 }
 
@@ -4437,41 +4568,56 @@ function Invoke-AdapterIPTarget {
 
     if ($Target.UseDHCP) {
         Set-NetIPInterface -InterfaceIndex $Adapter.ifIndex -AddressFamily IPv4 -Dhcp Enabled -ErrorAction Stop
-        Get-NetIPAddress -InterfaceIndex $Adapter.ifIndex -AddressFamily IPv4 -ErrorAction SilentlyContinue |
+        # Turning DHCP on already makes Windows drop most of these, so one can be gone by now.
+        Get-ReplaceableAddressRows -InterfaceIndex $Adapter.ifIndex -AddressFamily IPv4 |
             Where-Object { $_.PrefixOrigin -eq "Manual" } |
-            Remove-NetIPAddress -Confirm:$false -ErrorAction Stop
-        Get-NetRoute -InterfaceIndex $Adapter.ifIndex -DestinationPrefix "0.0.0.0/0" -ErrorAction SilentlyContinue |
+            Remove-NetIPAddress -Confirm:$false -ErrorAction SilentlyContinue
+        Get-DefaultRouteRows -InterfaceIndex $Adapter.ifIndex -AddressFamily IPv4 |
+            Where-Object { Test-ManualRouteRow -Route $_ } |
             Remove-NetRoute -Confirm:$false -ErrorAction Stop
     } else {
         Set-NetIPInterface -InterfaceIndex $Adapter.ifIndex -AddressFamily IPv4 -Dhcp Disabled -ErrorAction Stop
-        Get-NetIPAddress -InterfaceIndex $Adapter.ifIndex -AddressFamily IPv4 -ErrorAction SilentlyContinue |
-            Where-Object { $_.IPAddress -notlike "169.254.*" -and $_.IPAddress -ne "127.0.0.1" } |
-            Remove-NetIPAddress -Confirm:$false -ErrorAction SilentlyContinue
-        Get-NetRoute -InterfaceIndex $Adapter.ifIndex -DestinationPrefix "0.0.0.0/0" -ErrorAction SilentlyContinue |
-            Remove-NetRoute -Confirm:$false -ErrorAction SilentlyContinue
-
-        New-NetIPAddress -InterfaceIndex $Adapter.ifIndex -IPAddress $Target.IPAddress -PrefixLength $Target.PrefixLength -ErrorAction Stop | Out-Null
-
-        if (Test-ValidIPv4Address -IP $Target.Gateway) {
-            New-NetRoute -InterfaceIndex $Adapter.ifIndex -DestinationPrefix "0.0.0.0/0" -NextHop $Target.Gateway -ErrorAction Stop | Out-Null
-        }
+        Set-AdapterStaticAddresses -InterfaceIndex $Adapter.ifIndex -AddressFamily IPv4 `
+            -Addresses ([pscustomobject]@{ IPAddress = $Target.IPAddress; PrefixLength = $Target.PrefixLength }) `
+            -Gateways ([pscustomobject]@{ NextHop = $Target.Gateway; RouteMetric = $null })
     }
 
     if ($Target.ConfigureIPv6) {
-        Get-NetIPAddress -InterfaceIndex $Adapter.ifIndex -AddressFamily IPv6 -ErrorAction SilentlyContinue |
-            Where-Object { $_.PrefixOrigin -eq "Manual" -and $_.IPAddress -ne "::1" -and $_.IPAddress -notlike "fe80:*" } |
-            Remove-NetIPAddress -Confirm:$false -ErrorAction SilentlyContinue
-
-        Get-NetRoute -InterfaceIndex $Adapter.ifIndex -DestinationPrefix "::/0" -ErrorAction SilentlyContinue |
-            Where-Object { (-not $_.PSObject.Properties["RouteProtocol"]) -or [string]$_.RouteProtocol -eq "NetMgmt" } |
-            Remove-NetRoute -Confirm:$false -ErrorAction SilentlyContinue
-
-        New-NetIPAddress -InterfaceIndex $Adapter.ifIndex -IPAddress $Target.IPv6Address -PrefixLength $Target.IPv6PrefixLength -ErrorAction Stop | Out-Null
-
-        if (Test-ValidIPv6Address -IP $Target.IPv6Gateway) {
-            New-NetRoute -InterfaceIndex $Adapter.ifIndex -DestinationPrefix "::/0" -NextHop $Target.IPv6Gateway -ErrorAction Stop | Out-Null
-        }
+        Set-AdapterStaticAddresses -InterfaceIndex $Adapter.ifIndex -AddressFamily IPv6 `
+            -Addresses ([pscustomobject]@{ IPAddress = $Target.IPv6Address; PrefixLength = $Target.IPv6PrefixLength }) `
+            -Gateways ([pscustomobject]@{ NextHop = $Target.IPv6Gateway; RouteMetric = $null })
     }
+}
+
+function Get-AddressRemovalList {
+    param(
+        $Adapter,
+        [pscustomobject]$Target
+    )
+
+    $rows = @(Get-ReplaceableAddressRows -InterfaceIndex $Adapter.ifIndex -AddressFamily IPv4 | Where-Object {
+        if ($Target.UseDHCP) { $_.PrefixOrigin -eq "Manual" } else { $_.IPAddress -ne $Target.IPAddress }
+    })
+    if ($Target.ConfigureIPv6) {
+        $newAddress = [System.Net.IPAddress]::Parse($Target.IPv6Address).ToString()
+        $rows += @(Get-ReplaceableAddressRows -InterfaceIndex $Adapter.ifIndex -AddressFamily IPv6 | Where-Object { $_.IPAddress -ne $newAddress })
+    }
+
+    return @($rows | ForEach-Object {
+        "$($_.IPAddress)/$($_.PrefixLength)$(if ($_.PrefixOrigin -eq 'Dhcp') { ' (from DHCP)' })"
+    })
+}
+
+function Get-AddressRemovalText {
+    param(
+        $Adapter,
+        [pscustomobject]$Target
+    )
+
+    $removed = @(Get-AddressRemovalList -Adapter $Adapter -Target $Target)
+    if ($removed.Count -eq 0) { return "" }
+    $label = if ($removed.Count -eq 1) { "This address will be removed" } else { "These addresses will be removed" }
+    return "`n`n$label`:`n$($removed -join "`n")"
 }
 
 function Invoke-AdapterDNSTarget {
@@ -4497,10 +4643,11 @@ function Test-ManualRouteRow {
     param([object]$Route)
 
     if ($null -eq $Route) { return $false }
-    if ($Route.PSObject.Properties["RouteProtocol"]) {
-        return ([string]$Route.RouteProtocol -eq "NetMgmt")
+    # Routes learned from DHCP or a router run out. One that a person added doesn't.
+    if ($Route.PSObject.Properties["ValidLifetime"] -and $Route.ValidLifetime -is [timespan] -and $Route.ValidLifetime -lt [timespan]::MaxValue) {
+        return $false
     }
-    return $true
+    return ([string]$Route.Protocol -eq "NetMgmt")
 }
 
 function Get-RoutePrefixInfo {
@@ -5595,8 +5742,7 @@ function Get-AdapterDisplaySnapshot {
             Select-Object -First 1
         IPv6DefaultRoute = $routes |
             Where-Object {
-                $_.DestinationPrefix -eq "::/0" -and
-                ((-not $_.PSObject.Properties["RouteProtocol"]) -or [string]$_.RouteProtocol -eq "NetMgmt")
+                $_.DestinationPrefix -eq "::/0" -and (Test-ManualRouteRow -Route $_)
             } |
             Select-Object -First 1
         DnsServers = @($dnsServers | Select-Object -Unique)
@@ -12431,10 +12577,10 @@ function Invoke-ApplyProfileObject {
 
     if ($success) {
         $script:LastAutoAppliedProfile = if ($Source -eq "Auto") { $ProfileData.Name } else { $script:LastAutoAppliedProfile }
-        $retiredWarning = Get-RetiredDnsWarning -Servers $target.Servers
-        if ($retiredWarning) {
-            Update-Status "Profile '$($ProfileData.Name)' applied. $retiredWarning" -Type Warning
-            if ($Source -eq "Cli") { Write-Warning $retiredWarning }
+        $warnings = @(Get-RetiredDnsWarning -Servers $target.Servers) + @($script:NetworkApplyNotes) | Where-Object { $_ }
+        if ($warnings) {
+            Update-Status "Profile '$($ProfileData.Name)' applied. $($warnings -join ' ')" -Type Warning
+            if ($Source -eq "Cli") { $warnings | ForEach-Object { Write-Warning $_ } }
         } else {
             Update-Status "Profile '$($ProfileData.Name)' applied successfully" -Type Success
         }
@@ -12755,7 +12901,7 @@ function Show-ProfileDiff {
         return
     }
 
-    $currentIp = Get-NetIPAddress -InterfaceIndex $adapter.ifIndex -AddressFamily IPv4 -ErrorAction SilentlyContinue | Select-Object -First 1
+    $currentAddresses = @(Get-ReplaceableAddressRows -InterfaceIndex $adapter.ifIndex -AddressFamily IPv4)
     $currentGateway = Get-NetRoute -InterfaceIndex $adapter.ifIndex -DestinationPrefix "0.0.0.0/0" -ErrorAction SilentlyContinue | Select-Object -First 1
     $currentDns = Get-DnsClientServerAddress -InterfaceIndex $adapter.ifIndex -AddressFamily IPv4 -ErrorAction SilentlyContinue | Select-Object -First 1
     $currentInterface = Get-NetIPInterface -InterfaceIndex $adapter.ifIndex -AddressFamily IPv4 -ErrorAction SilentlyContinue | Select-Object -First 1
@@ -12782,9 +12928,12 @@ function Show-ProfileDiff {
 
     $script:profileDiffLines = $lines
     Add-DiffLine -Label "IP Mode" -CurrentValue $currentIpMode -TargetValue $targetIpMode
-    Add-DiffLine -Label "IP Address" -CurrentValue $(if ($currentIp) { $currentIp.IPAddress } else { "" }) -TargetValue $(if ($script:chkProfileDHCP.IsChecked) { "Automatic" } else { $script:txtProfileIP.Text.Trim() })
-    Add-DiffLine -Label "Prefix" -CurrentValue $(if ($currentIp) { [string]$currentIp.PrefixLength } else { "" }) -TargetValue $(if ($script:chkProfileDHCP.IsChecked) { "Automatic" } else { $script:txtProfilePrefix.Text.Trim() })
+    Add-DiffLine -Label "IP Address" -CurrentValue (@($currentAddresses | ForEach-Object { $_.IPAddress }) -join ", ") -TargetValue $(if ($script:chkProfileDHCP.IsChecked) { "Automatic" } else { $script:txtProfileIP.Text.Trim() })
+    Add-DiffLine -Label "Prefix" -CurrentValue (@($currentAddresses | ForEach-Object { $_.PrefixLength }) -join ", ") -TargetValue $(if ($script:chkProfileDHCP.IsChecked) { "Automatic" } else { $script:txtProfilePrefix.Text.Trim() })
     Add-DiffLine -Label "Gateway" -CurrentValue $(if ($currentGateway) { $currentGateway.NextHop } else { "" }) -TargetValue $(if ($script:chkProfileDHCP.IsChecked) { "Automatic" } else { $script:txtProfileGateway.Text.Trim() })
+    foreach ($removed in @(Get-AddressRemovalList -Adapter $adapter -Target ([pscustomobject]@{ UseDHCP = [bool]$script:chkProfileDHCP.IsChecked; IPAddress = $script:txtProfileIP.Text.Trim(); ConfigureIPv6 = $false }))) {
+        $script:profileDiffLines += "[remove] IP Address: $removed"
+    }
     Add-DiffLine -Label "DNS Mode" -CurrentValue $currentDnsMode -TargetValue $targetDnsMode
     Add-DiffLine -Label "DNS Servers" -CurrentValue $(if ($currentDns -and $currentDns.ServerAddresses) { $currentDns.ServerAddresses -join ", " } else { "" }) -TargetValue $(if ($script:chkProfileDnsDHCP.IsChecked) { "Automatic" } else { (@($script:txtProfileDns1.Text.Trim(), $script:txtProfileDns2.Text.Trim()) | Where-Object { $_ }) -join ", " })
     Add-DiffLine -Label "Auto-Apply" -CurrentValue "--" -TargetValue $(if ($script:chkProfileAutoApply.IsChecked) { "Enabled" } else { "Disabled" })
@@ -12840,7 +12989,7 @@ function Apply-IPConfiguration {
         return
     }
 
-    $result = Show-MessageBox -Message "Apply IP configuration to '$($adapter.Name)'?" -Title "Confirm" -Buttons YesNo -Icon Question
+    $result = Show-MessageBox -Message "Apply IP configuration to '$($adapter.Name)'?$(Get-AddressRemovalText -Adapter $adapter -Target $target)" -Title "Confirm" -Buttons YesNo -Icon Question
     if ($result -ne [System.Windows.MessageBoxResult]::Yes) { return }
 
     Update-Status "Applying IP configuration..."
@@ -12850,7 +12999,11 @@ function Apply-IPConfiguration {
     }
 
     if ($success) {
-        Update-Status "$($target.StatusMessage) on $($adapter.Name)" -Type Success
+        if ($script:NetworkApplyNotes.Count -gt 0) {
+            Update-Status "$($target.StatusMessage) on $($adapter.Name). $($script:NetworkApplyNotes -join ' ')" -Type Warning
+        } else {
+            Update-Status "$($target.StatusMessage) on $($adapter.Name)" -Type Success
+        }
         Start-OneShotTimer -DelayMilliseconds 500 -Command "Update-AdapterDisplay"
     }
 }
@@ -12912,7 +13065,9 @@ function Apply-Profile {
     }
 
     $profile = $selected.Tag
-    $result = Show-MessageBox -Message "Apply profile '$($profile.Name)' to adapter '$($adapter.Name)'?" -Title "Confirm" -Buttons YesNo -Icon Question
+    $target = Get-ProfileApplyTarget -ProfileData $profile
+    $removalText = if ($target.IsValid) { Get-AddressRemovalText -Adapter $adapter -Target $target } else { "" }
+    $result = Show-MessageBox -Message "Apply profile '$($profile.Name)' to adapter '$($adapter.Name)'?$removalText" -Title "Confirm" -Buttons YesNo -Icon Question
     if ($result -ne [System.Windows.MessageBoxResult]::Yes) { return }
 
     [void](Invoke-ApplyProfileObject -ProfileData $profile -Adapter $adapter -Source "Manual")

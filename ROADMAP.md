@@ -14,13 +14,6 @@ From the 2026-12-23 research pass. Findings, labels and sources are in RESEARCH.
 
 ### P1
 
-- [ ] P1 — Apply static addresses without losing the others, and roll back on a duplicate
-  Why: Applying a static address deletes every other IPv4 address on the adapter without warning, and an address conflict goes unreported.
-  Evidence: `Invoke-AdapterIPTarget` (4224) removes before it adds. Windows reports `Duplicate` through `AddressState` (https://learn.microsoft.com/en-us/powershell/module/nettcpip/get-netipaddress?view=windowsserver2025-ps). A duplicate cost one plant hours of downtime (https://old.reddit.com/r/PLC/comments/1u4fnv1/). Octet checks before applying (https://github.com/octet-app/octet).
-  Touches: `Invoke-AdapterIPTarget`, `Invoke-NetworkMutation`, `Restore-NetworkSnapshot` (3791), the apply preview.
-  Acceptance: The preview names every address that will be removed. After an apply the code waits for `Preferred` or `Duplicate`, up to 5 seconds. On `Duplicate` it restores the snapshot and shows the conflicting address. A failed add leaves the original addresses in place. Tests use stubbed cmdlets, plus one check on a real adapter.
-  Complexity: M
-
 - [ ] P1 — Keep the rollback snapshot on disk and offer a timed revert
   Why: The snapshot is lost if the app closes, and a change that cuts off a remote session can't undo itself.
   Evidence: `$script:LastNetworkSnapshot` (170, 3700) lives only in memory. NetHop keeps 10 history entries (https://github.com/agateeno/net-hop).
