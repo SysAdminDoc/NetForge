@@ -28,13 +28,6 @@ From the 2026-12-23 research pass. Findings, labels and sources are in RESEARCH.
   Acceptance: A rule can require a network ID, or an SSID together with a gateway MAC. With two matches the higher priority wins, and the inspector says why. The same rule doesn't apply twice within 30 seconds. Existing profiles load unchanged.
   Complexity: M
 
-- [ ] P1 — Confirm that switching back to DHCP took effect
-  Why: Other tools leave the adapter static when the cable is unplugged, and NetForge reports success without checking.
-  Evidence: https://github.com/KurtisLiggett/Simple-IP-Config/issues/60, https://github.com/KurtisLiggett/Simple-IP-Config/issues/213. Needs live validation on NetForge first.
-  Touches: `Invoke-AdapterIPTarget` (4231), the status message after an apply.
-  Acceptance: With the cable unplugged, going from static to DHCP leaves `Dhcp` as `Enabled` and no manual address, both right away and after the cable is plugged back in. If not, the status bar says which setting is left.
-  Complexity: S
-
 - [ ] P1 — Publish a release once the P0 items are in
   Why: The public download is v1.51.0, whose ping tools don't work, and seven minor versions have never shipped.
   Evidence: https://github.com/SysAdminDoc/NetForge/releases
@@ -107,26 +100,12 @@ From the 2026-12-23 research pass. Findings, labels and sources are in RESEARCH.
   Acceptance: Only letters named in the profile change, unless "Disconnect other drives" is on. `\\server\My Share` is accepted. A drive mapped by a profile shows in the signed-in user's Explorer.
   Complexity: M
 
-- [ ] P2 — Tell running programs when the system proxy changes
-  Why: NetForge writes the registry values, but open programs keep the old proxy until they re-read it.
-  Evidence: `Set-SystemProxyState` (10052) sends no notification. https://learn.microsoft.com/en-us/windows/win32/wininet/option-flags documents options 37 and 95 for this.
-  Touches: `Set-SystemProxyState`.
-  Acceptance: An open browser that follows the system proxy picks up the change without a restart.
-  Complexity: S
-
 - [ ] P2 — Detect Administrator Protection and warn about the separate profile
   Why: When it's on, elevated apps run as a hidden account, so settings, proxy values and drives would go to the wrong user. Microsoft's security baselines turn it on from October 2026.
   Evidence: https://learn.microsoft.com/en-us/windows/security/application-security/application-control/administrator-protection/. Needs live validation on a test machine with it switched on.
   Touches: the startup elevation block (30-60), the config path, `Set-SystemProxyState`, `Set-MappedDriveState`.
   Acceptance: With the feature on, NetForge finds the signed-in user's existing profiles, or shows one message that explains where they are. Proxy and drive settings either reach the signed-in user or are disabled with a reason.
   Complexity: M
-
-- [ ] P2 — Require a full path and a current version for dnsproxy
-  Why: NetForge runs whatever `dnsproxy` it finds on `PATH` with administrator rights, and versions before 0.83.1 have published advisories.
-  Evidence: `Resolve-DoqProxyPath` (9160), `Get-DoqProxyTrustReport` (9214), https://github.com/AdguardTeam/dnsproxy/security/advisories
-  Touches: both functions, the DoQ panel.
-  Acceptance: A bare file name is refused with a message asking for the full path. NetForge shows the file's version, signer and hash before running it for the first time. A version below 0.83.1 shows a warning with a link to the releases page.
-  Complexity: S
 
 - [ ] P2 — Update the bundled QR library and pin dependencies
   Why: QRCoder is three releases behind, its project moved, and the manifest has no hashes to check the DLLs against.
@@ -141,41 +120,6 @@ From the 2026-12-23 research pass. Findings, labels and sources are in RESEARCH.
   Touches: those two, `ipconfig` release and renew, `nslookup`, `Invoke-NetworkReset`, adapter enable and disable. Depends on the P0 handler item.
   Acceptance: With unreachable DNS servers, the window can still be moved and no single UI thread block lasts over 100 ms during any of these actions.
   Complexity: L
-
-- [ ] P2 — Remove leftover IPv6 DNS when an IPv4-only preset is applied
-  Why: Windows can keep using the old provider's IPv6 servers after the user switches.
-  Evidence: `Get-DnsPresetApplyTarget` (4048) and `Invoke-AdapterDNSTarget` (4267) send only the new addresses. https://github.com/DnsChanger/dnsChanger-desktop/issues/75. Needs live validation first.
-  Touches: `Invoke-AdapterDNSTarget`, the DNS preview text.
-  Acceptance: After switching from a preset with IPv6 to one without, the adapter has no manual IPv6 DNS servers left and the preview says they'll be removed.
-  Complexity: S
-
-- [ ] P2 — Make profile schedules catch up and show the next run
-  Why: A schedule fires only while NetForge is open and only in its exact minute, and "Next scheduled" almost never shows a time.
-  Evidence: `Test-ProfileScheduleDue` (9653), read in code.
-  Touches: `Test-ProfileScheduleDue`, the schedule timer, the profile editor text.
-  Acceptance: A schedule missed by up to 15 minutes, for example while the PC slept, runs once on wake. The Profiles tab shows the next run's date and time. The editor says that NetForge has to be running.
-  Complexity: S
-
-- [ ] P2 — Limit how much packet capture data is kept
-  Why: Each capture can reach 128 MB and nothing ever deletes the files.
-  Evidence: `Start-PacketCapture` (15103), `--file-size 128` (15119), folder set at 15046.
-  Touches: `Start-PacketCapture`, the Settings tab.
-  Acceptance: NetForge keeps the newest 5 captures by default, the number can be changed, and the panel shows the folder's size with an Open folder button.
-  Complexity: S
-
-- [ ] P2 — Correct the README
-  Why: It claims 40+ presets when the catalog has 36, and doesn't mention that Smart App Control blocks unsigned scripts. (The screenshot section is covered in the blocked list.)
-  Evidence: `README.md` 73-78; https://support.microsoft.com/en-us/windows/security/threat-malware-protection/smart-app-control-frequently-asked-questions; https://www.netsetman.com/en/freeware
-  Touches: `README.md`.
-  Acceptance: The preset count matches the catalog, a Requirements note covers Smart App Control, and one line says NetForge is free for work use under MIT.
-  Complexity: S
-
-- [ ] P2 — Remove functions that nothing calls
-  Why: Unused code looks like finished features.
-  Evidence: `Get-DynamicLocalizationKeyList` (1001), `Resolve-CompactModeSetting` (3300), `Select-RdapBootstrapEndpoint` (7271) and `Format-AppRoutingRuleRows` (13216) have no callers in the app.
-  Touches: `NetForge.ps1`, their tests.
-  Acceptance: Each is either called by the feature it was written for or deleted along with its tests.
-  Complexity: S
 
 ### P3
 

@@ -85,7 +85,7 @@
 - Preset DoH templates and DoT hosts for Google, Cloudflare, Quad9, and AdGuard
 - Custom DoH template and DoT host entry for account-specific providers
 - DNS health output with configured adapter DNS, config leak guard, DoH/DoT probes, UDP fallback state, DoQ proxy listener state, and resolver latency preview
-- DoQ local proxy controls for compatible `dnsproxy.exe` binaries
+- DoQ local proxy controls for compatible `dnsproxy.exe` binaries. NetForge shows a new file's signer and hash before it runs it, and warns about versions with known security problems
 - NextDNS config ID helper that fills account-specific DoH, DoT, and DoQ endpoints
 - Search and filter DNS presets
 
@@ -95,7 +95,7 @@
 - Schema-versioned profiles with validation, duplicate protection, atomic writes, and import summaries
 - Configurable profile storage with custom folder/OneDrive migration, conflict detection, backup manifests, health checks, and local-storage revert
 - Event-driven auto-apply profiles when the current SSID or gateway MAC matches saved rules, with timer fallback
-- Scheduled profile switching by day and time through the same rollback-protected apply path
+- Scheduled profile switching by day and time through the same rollback-protected apply path. NetForge has to be running, and it catches up on a run missed by up to 15 minutes
 - Preview profile differences against the selected adapter before applying
 - Optional profile actions for Windows Public/Private network category, system proxy, default printer, and mapped network drives, with confirmation before contacting remote SMB servers
 - Quick-apply profiles to any adapter
@@ -145,7 +145,7 @@
   - Diagnose "why can't I reach X?" targets across DNS, gateway, route/ping, TCP firewall/port, and MTU probes
   - Accept hosts, IP addresses, URLs, or `host:port` targets and emit a concise root-cause summary
 - **Packet Capture**:
-  - Start/stop Windows `pktmon` captures, convert to Wireshark-readable `.pcapng`, and launch Wireshark when installed
+  - Start/stop Windows `pktmon` captures, convert to Wireshark-readable `.pcapng`, and launch Wireshark when installed. The newest 5 captures are kept, and you can change that number
 - **Cable / Transceiver Diagnostics**:
   - Selected-adapter report for hardware counters plus driver-exposed cable, SFP, DDM/DOM, and optical telemetry fields
 
@@ -186,7 +186,8 @@
 - **PowerShell**: Version 5.1 or higher
 - **Privileges**: Administrator rights required
 - **.NET Framework**: 4.5 or higher (included in Windows 10/11)
-- **Optional DoQ Proxy**: AdGuard `dnsproxy.exe` or compatible local DNS proxy for DNS-over-QUIC forwarding
+- **Optional DoQ Proxy**: AdGuard `dnsproxy.exe` or compatible local DNS proxy for DNS-over-QUIC forwarding. Version 0.83.1 or newer is best, since older ones have published security advisories
+- **Smart App Control**: If it's on, Windows 11 can block NetForge because the script isn't signed yet. Microsoft explains the feature in its [Smart App Control FAQ](https://support.microsoft.com/en-us/windows/security/threat-malware-protection/smart-app-control-frequently-asked-questions)
 
 ---
 
@@ -345,7 +346,7 @@ Contributions are welcome! Please feel free to submit a Pull Request.
 
 ## License
 
-This project is licensed under the MIT License - see the [LICENSE](LICENSE) file for details.
+NetForge is under the [MIT License](LICENSE). It's free to use at home and at work.
 
 ---
 

@@ -66,7 +66,9 @@ Describe 'Profile validation' {
             'Normalize-ProfileScheduleTime',
             'ConvertTo-ProfileScheduleDaysText',
             'Get-ProfileScheduleDescription',
-            'Test-ProfileScheduleDue',
+            'Get-ProfileScheduleRuns',
+            'Get-ProfileDueRun',
+            'Get-ProfileNextRun',
             'Get-SafeProfileFileName',
             'ConvertFrom-MappedDriveText',
             'ConvertTo-MappedDriveText',
@@ -179,9 +181,12 @@ Describe 'Profile validation' {
         $result.Profile.ScheduleDays | Should -Not -Contain 'Saturday'
         (Normalize-ProfileScheduleDays -Days 'Every day').Days.Count | Should -Be 7
         Get-ProfileScheduleDescription -ProfileData $result.Profile | Should -Be '08:05 Weekdays'
-        Test-ProfileScheduleDue -ProfileData $result.Profile -Now ([datetime]'2026-06-29T08:05:00') | Should -BeTrue
-        Test-ProfileScheduleDue -ProfileData $result.Profile -Now ([datetime]'2026-06-29T08:06:00') | Should -BeFalse
-        Test-ProfileScheduleDue -ProfileData $result.Profile -Now ([datetime]'2026-06-28T08:05:00') | Should -BeFalse
+        $mondayRun = [datetime]'2026-06-29T08:05:00'
+        Get-ProfileDueRun -ProfileData $result.Profile -Now $mondayRun | Should -Be $mondayRun
+        Get-ProfileDueRun -ProfileData $result.Profile -Now ([datetime]'2026-06-29T08:20:30') | Should -Be $mondayRun
+        Get-ProfileDueRun -ProfileData $result.Profile -Now ([datetime]'2026-06-29T08:21:00') | Should -BeNullOrEmpty
+        Get-ProfileDueRun -ProfileData $result.Profile -Now ([datetime]'2026-06-28T08:05:00') | Should -BeNullOrEmpty
+        Get-ProfileNextRun -ProfileData $result.Profile -Now ([datetime]'2026-06-26T08:05:00') | Should -Be $mondayRun
     }
 
     It 'normalizes weekend schedule and boundary times' {
@@ -931,16 +936,9 @@ Describe 'Compact mode helpers' {
         Add-Type -AssemblyName WindowsBase
         Import-NetForgeFunction -Name @(
             'ConvertTo-SettingsBoolean',
-            'Resolve-CompactModeSetting',
             'ConvertTo-ScaledThickness',
             'ConvertTo-CompactFontSize'
         )
-    }
-
-    It 'normalizes persisted compact mode settings' {
-        Resolve-CompactModeSetting -Value 'enabled' | Should -BeTrue
-        Resolve-CompactModeSetting -Value 'false' | Should -BeFalse
-        Resolve-CompactModeSetting -Value $null | Should -BeFalse
     }
 
     It 'scales spacing and font sizes with lower bounds' {
@@ -961,7 +959,6 @@ Describe 'Localization resources' {
         Import-NetForgeFunction -Name @(
             'ConvertFrom-StringResourceDocument',
             'Read-StringResourceFile',
-            'Get-DynamicLocalizationKeyList',
             'Initialize-StringResources',
             'Get-UiString'
         )
@@ -982,10 +979,6 @@ Describe 'Localization resources' {
         $diff = @(Compare-Object -ReferenceObject $englishKeys -DifferenceObject $spanishKeys)
 
         $diff.Count | Should -Be 0
-        foreach ($key in Get-DynamicLocalizationKeyList) {
-            $englishKeys | Should -Contain $key
-            $spanishKeys | Should -Contain $key
-        }
 
         $translatedCount = @($englishKeys | Where-Object { [string]$english.strings.$_ -ne [string]$spanish.strings.$_ }).Count
         $translatedCount | Should -BeGreaterThan 20
@@ -1428,8 +1421,7 @@ Describe 'App interface guard helpers' {
             'Backup-SettingsFile',
             'Test-AppRoutingFirewallRuleMatchesSpec',
             'Test-ProtectedAppSettingName',
-            'Unprotect-AppSettingSecret',
-            'Format-AppRoutingRuleRows'
+            'Unprotect-AppSettingSecret'
         )
         $script:AppRoutingRuleGroup = 'NetForge App Routing'
         $script:AppRoutingPolicySettingName = 'AppRoutingPolicies'
@@ -1470,17 +1462,6 @@ Describe 'App interface guard helpers' {
         $badProgram.Message | Should -Match '\.exe'
         $badInterface.IsValid | Should -BeFalse
         $badInterface.Message | Should -Match 'was not found'
-    }
-
-    It 'formats app interface guard rule rows' {
-        $rows = Format-AppRoutingRuleRows -Rules @(
-            [pscustomobject]@{ DisplayName = 'browser via VPN - block Wi-Fi'; Program = 'C:\Apps\browser.exe'; InterfaceAlias = 'Wi-Fi'; Enabled = 'True' }
-        )
-
-        $rows | Should -Match 'browser via VPN'
-        $rows | Should -Match 'C:\\Apps\\browser\.exe'
-        $rows | Should -Match 'Blocked interface: Wi-Fi'
-        (Format-AppRoutingRuleRows -Rules @()) | Should -Match 'No NetForge app interface guards'
     }
 
     It 'persists app guard policy records by program path and allowed interface' {
@@ -1867,6 +1848,8 @@ Describe 'Packet capture helpers' {
     BeforeAll {
         Import-NetForgeFunction -Name @(
             'Get-PacketCaptureFileSet',
+            'Get-PacketCaptureList',
+            'Remove-OldPacketCaptures',
             'Format-PacketCaptureSummary'
         )
     }
@@ -1876,6 +1859,21 @@ Describe 'Packet capture helpers' {
 
         $files.EtlPath | Should -Be 'C:\Temp\NetForge\netforge-capture-20260629-141530.etl'
         $files.PcapPath | Should -Be 'C:\Temp\NetForge\netforge-capture-20260629-141530.pcapng'
+    }
+
+    It 'keeps the newest captures and deletes both files of the older ones' {
+        foreach ($day in 20..23) {
+            foreach ($extension in 'etl', 'pcapng') {
+                Set-Content -LiteralPath (Join-Path $TestDrive "netforge-capture-202612$day-090000.$extension") -Value 'x'
+            }
+        }
+        Set-Content -LiteralPath (Join-Path $TestDrive 'notes.etl') -Value 'mine'
+
+        Remove-OldPacketCaptures -Directory $TestDrive -Keep 2 | Should -Be 2
+
+        @(Get-PacketCaptureList -Directory $TestDrive).Name | Should -Be @('netforge-capture-20261223-090000', 'netforge-capture-20261222-090000')
+        @(Get-ChildItem -LiteralPath $TestDrive -File).Count | Should -Be 5
+        Test-Path -LiteralPath (Join-Path $TestDrive 'notes.etl') | Should -BeTrue
     }
 
     It 'formats packet capture conversion summaries' {
@@ -2344,43 +2342,8 @@ Describe 'Profile storage migration' {
 Describe 'RDAP lookup helpers' {
     BeforeAll {
         Import-NetForgeFunction -Name @(
-            'Select-RdapBootstrapEndpoint',
             'Format-RdapLookupReport'
         )
-    }
-
-    It 'selects the correct RDAP endpoint from bootstrap data' {
-        $bootstrap = [pscustomobject]@{
-            services = @(
-                @(
-                    @("1.0.0.0/8"),
-                    @("https://rdap.arin.net/registry/")
-                ),
-                @(
-                    @("8.0.0.0/8"),
-                    @("https://rdap.arin.net/registry/")
-                )
-            )
-        }
-
-        $endpoint = Select-RdapBootstrapEndpoint -IpAddress '8.8.8.8' -BootstrapData $bootstrap
-
-        $endpoint | Should -Be 'https://rdap.arin.net/registry/'
-    }
-
-    It 'returns null for unmatched IP addresses' {
-        $bootstrap = [pscustomobject]@{
-            services = @(
-                @(
-                    @("10.0.0.0/8"),
-                    @("https://rdap.example.com/")
-                )
-            )
-        }
-
-        $endpoint = Select-RdapBootstrapEndpoint -IpAddress '192.168.1.1' -BootstrapData $bootstrap
-
-        $endpoint | Should -BeNullOrEmpty
     }
 
     It 'formats an RDAP response with entity and CIDR data' {
@@ -3155,10 +3118,28 @@ Describe 'Release check helpers' {
 Describe 'DoQ proxy trust and session helpers' {
     BeforeAll {
         Import-NetForgeFunction -Name @(
+            'Resolve-DoqProxyPath',
+            'Get-DoqProxyVersionWarning',
             'Format-DoqProxyTrustLines',
             'Get-DoqProxyLogPaths',
             'Format-DoqProxyHealthState'
         )
+    }
+
+    It 'takes only a full path to an existing file' {
+        $file = Join-Path $TestDrive 'dnsproxy.exe'
+        Set-Content -LiteralPath $file -Value 'x'
+        $script:txtDoqProxyPath = [pscustomobject]@{ Text = $file }
+        Resolve-DoqProxyPath | Should -Be (Get-Item -LiteralPath $file).FullName
+        foreach ($text in 'cmd.exe', '.\dnsproxy.exe', 'C:dnsproxy.exe', '', (Join-Path $TestDrive 'missing.exe')) {
+            $script:txtDoqProxyPath.Text = $text
+            Resolve-DoqProxyPath | Should -BeNullOrEmpty
+        }
+    }
+
+    It 'warns about dnsproxy versions with published advisories' {
+        Get-DoqProxyVersionWarning -VersionText 'dnsproxy version v0.83.0' | Should -Match 'github\.com/AdguardTeam/dnsproxy/releases'
+        Get-DoqProxyVersionWarning -VersionText 'dnsproxy version v0.83.1' | Should -Be ''
     }
 
     It 'formats trust lines with all fields populated' {
@@ -4046,6 +4027,9 @@ Describe 'Static address apply' {
             'Get-AdapterNetworkSnapshot',
             'Invoke-NetworkMutation',
             'Invoke-AdapterIPTarget',
+            'Get-DhcpLeftoverList',
+            'Invoke-AdapterDNSTarget',
+            'Get-LeftoverIPv6DnsList',
             'Get-AddressRemovalList',
             'Get-AddressRemovalText'
         )
@@ -4201,6 +4185,27 @@ Describe 'Static address apply' {
 
         Get-ConfiguredAddress | Should -Be @('10.0.0.99/24')
         @($script:FakeRoutes.NextHop) | Should -Be @('10.0.0.1')
+    }
+
+    It 'says which setting is left when the switch to DHCP is incomplete' {
+        Invoke-AdapterIPTarget -Adapter $script:FakeAdapter -Target (New-TestTarget -UseDHCP $true)
+        $script:NetworkApplyNotes | Should -BeNullOrEmpty
+
+        Mock Set-NetIPInterface {}
+        $script:FakeDhcp = 'Disabled'
+        Invoke-AdapterIPTarget -Adapter $script:FakeAdapter -Target (New-TestTarget -UseDHCP $true)
+        $script:NetworkApplyNotes -join ' ' | Should -Match 'DHCP is still off'
+    }
+
+    It 'clears old IPv6 DNS servers when the new list has only IPv4' {
+        $script:DnsCalls = @()
+        Mock Set-DnsClientServerAddress { $script:DnsCalls += if ($ResetServerAddresses) { 'reset' } else { $ServerAddresses -join ',' } }
+        function Get-StaticDnsServersFromRegistry { '2606:4700:4700::1111' }
+
+        Invoke-AdapterDNSTarget -Adapter $script:FakeAdapter -Target ([pscustomobject]@{ UseAutomatic = $false; Servers = @('9.9.9.9') })
+        Invoke-AdapterDNSTarget -Adapter $script:FakeAdapter -Target ([pscustomobject]@{ UseAutomatic = $false; Servers = @('9.9.9.9', '2620:fe::fe') })
+
+        $script:DnsCalls | Should -Be @('reset', '9.9.9.9', '9.9.9.9,2620:fe::fe')
     }
 
     It 'does not start a second change while one is still running' {

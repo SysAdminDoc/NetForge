@@ -45,6 +45,14 @@ All notable changes to NetForge will be documented in this file.
 - Switching to DHCP no longer removes the gateway that came with the lease.
 - A second network change can't start while one is still running.
 - Short or zero-padded IPv4 addresses such as 192.168.1 are rejected. Windows reads them as a different address.
+- Changed: Profile schedules now catch up. A run missed by up to 15 minutes, for example while the PC slept, happens once when it wakes. The Profiles tab shows the date and time of the next run and says that NetForge has to be running.
+- Fixed: Two schedules a few minutes apart no longer get in each other's way, and a scheduled switch waits for a network change that's still running.
+- Fixed: After a switch to DHCP, NetForge checks that Windows took it. If an old address or gateway is still there, the status bar names it.
+- Fixed: Applying IPv4-only DNS servers also clears the IPv6 DNS servers that were set before. The preview lists the ones that go.
+- Fixed: Open programs pick up a system proxy change right away.
+- Security: The DoQ proxy needs the full path to dnsproxy.exe, with a Browse button to pick it. NetForge used to run whatever file of that name came first on PATH, with administrator rights.
+- Security: NetForge shows a dnsproxy file's signer and SHA256 before it runs that file for the first time, and warns about versions older than 0.83.1.
+- Added: NetForge keeps the newest 5 packet captures and deletes older ones when a new capture starts. You can change the number, see how much space they take and open the folder.
 
 ## [v1.58.1] - 2026-09-28
 

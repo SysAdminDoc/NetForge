@@ -131,6 +131,7 @@ $script:ReachabilityWizardRunning = $false
 $script:PacketCaptureRunning = $false
 $script:PacketCaptureEtlPath = ""
 $script:PacketCapturePcapPath = ""
+$script:PacketCaptureKeepCount = 5
 $script:CachedPublicIP = $null
 $script:PublicIpLookupEnabled = $true
 $script:ExternalSpeedTestEnabled = $true
@@ -167,7 +168,8 @@ $script:DoqProxyStderrPath = $null
 $script:LastAutoAppliedProfile = ""
 $script:LastAutoApplySignature = ""
 $script:LastAutoApplyAttemptKey = ""
-$script:LastScheduledProfileKey = ""
+# A run at or before this time is done or was missed while NetForge was closed.
+$script:LastScheduledRunTime = Get-Date
 $script:LastNetworkSnapshot = $null
 $script:NetworkChangeRunning = $false
 $script:NetworkApplyNotes = @()
@@ -301,6 +303,7 @@ $script:AccessibilityNames = @{
     txtRdpStatus = "Remote Desktop profile launch status"
     txtAppRoutingProgram = "Application executable path for interface guard"
     btnBrowseAppRoutingProgram = "Browse for application executable"
+    btnBrowseDoqProxy = "Browse for dnsproxy.exe"
     cmbAppRoutingInterface = "Allowed app routing interface"
     btnApplyAppRouting = "Apply app interface guard"
     btnRemoveAppRouting = "Remove selected app interface guard"
@@ -332,6 +335,8 @@ $script:AccessibilityNames = @{
     btnPortScan = "Run port scan"
     btnReachabilityWizard = "Run reachability wizard"
     btnPacketCapture = "Start packet capture"
+    txtPacketCaptureKeep = "Number of packet captures to keep"
+    btnOpenCaptureFolder = "Open the packet capture folder"
     btnCableDiagnostics = "Run cable diagnostics"
     btnNslookup = "Run NSLookup"
     txtRouteDestination = "Static route destination prefix"
@@ -362,7 +367,7 @@ $script:AccessibilityTabOrder = @(
     "btnSaveProfile", "btnProfileDiff", "btnApplyProfile", "btnRefreshAutoApply",
     "btnFlushDns", "btnRestoreNetworkState", "chkDiagnosticsPrivacyMode", "btnExportDiagnostics", "btnCheckRelease", "cmbLocaleSelector", "btnSaveLocale", "btnRefreshCapabilities", "txtRdpTarget", "txtRdpProfileName", "txtRdpAdapterName", "btnLaunchRdpProfile", "btnRevertRdpProfile",
     "txtAppRoutingProgram", "btnBrowseAppRoutingProgram", "cmbAppRoutingInterface", "btnApplyAppRouting", "btnRemoveAppRouting", "btnRefreshAppRouting", "lstAppRoutingRules",
-    "txtPingTarget", "btnPing", "btnTraceroute", "btnMtrTrace", "btnPortScan", "btnReachabilityWizard", "btnPacketCapture", "btnCableDiagnostics", "btnNslookup", "btnRdapLookup",
+    "txtPingTarget", "btnPing", "btnTraceroute", "btnMtrTrace", "btnPortScan", "btnReachabilityWizard", "btnPacketCapture", "btnCableDiagnostics", "btnNslookup", "btnRdapLookup", "txtPacketCaptureKeep", "btnOpenCaptureFolder",
     "txtRouteDestination", "txtRouteNextHop", "txtRouteMetric", "btnAddStaticRoute", "btnRemoveStaticRoute", "btnRefreshStaticRoutes", "lstStaticRoutes",
     "txtHostsGroupName", "txtHostsAddress", "txtHostsNames", "btnHostsAddEntry", "btnHostsToggleGroup", "btnHostsRemoveGroup", "btnHostsRefresh", "btnHostsApply", "lstHostsGroups",
     "chkPublicIpLookup", "chkExternalSpeedTest", "cmbSpeedTestEndpoint", "btnSaveEndpointPolicy", "chkDiscordWebhook", "txtDiscordWebhookUrl", "btnSaveDiscordWebhook",
@@ -641,6 +646,9 @@ if (Test-Path -LiteralPath $script:SettingsFile) {
         }
         if ($settings.SpeedTestEndpoint) {
             $script:SpeedTestEndpoint = [string]$settings.SpeedTestEndpoint
+        }
+        if (([string]$settings.PacketCaptureKeepCount) -match '^([1-9]\d?|100)$') {
+            $script:PacketCaptureKeepCount = [int]$settings.PacketCaptureKeepCount
         }
         if ($null -ne $settings.DiscordWebhookEnabled) {
             $script:DiscordWebhookEnabled = -not (([string]$settings.DiscordWebhookEnabled).Trim() -match '^(0|false|no|off|disabled)$')
@@ -997,24 +1005,6 @@ function Read-StringResourceFile {
             Path = $Path
         }
     }
-}
-
-function Get-DynamicLocalizationKeyList {
-    return @(
-        "button.continuousPing.start",
-        "button.continuousPing.stop",
-        "button.latencyHistogram.idle",
-        "button.latencyHistogram.running",
-        "button.mtr.start",
-        "button.mtr.stop",
-        "button.portScan.idle",
-        "button.portScan.running",
-        "button.packetCapture.start",
-        "button.packetCapture.stop",
-        "button.speedTest.idle",
-        "button.speedTest.running",
-        "footer.adminStatusFormat"
-    )
 }
 
 function ConvertTo-SettingsBoolean {
@@ -2118,7 +2108,14 @@ function Apply-Localization {
                                             </Grid.ColumnDefinitions>
                                             <StackPanel Grid.Column="0" Margin="0,0,10,0">
                                                 <TextBlock Text="dnsproxy.exe Path" FontSize="12" Foreground="{DynamicResource TextSecondaryBrush}" Margin="0,0,0,6"/>
-                                                <TextBox x:Name="txtDoqProxyPath" Style="{StaticResource ModernTextBox}" Text="dnsproxy.exe"/>
+                                                <Grid>
+                                                    <Grid.ColumnDefinitions>
+                                                        <ColumnDefinition Width="*"/>
+                                                        <ColumnDefinition Width="Auto"/>
+                                                    </Grid.ColumnDefinitions>
+                                                    <TextBox x:Name="txtDoqProxyPath" Grid.Column="0" Style="{StaticResource ModernTextBox}" Text="" ToolTip="The full path to dnsproxy.exe"/>
+                                                    <Button x:Name="btnBrowseDoqProxy" Grid.Column="1" Content="Browse" Style="{StaticResource ModernButton}" Margin="8,0,0,0" Padding="14,8"/>
+                                                </Grid>
                                             </StackPanel>
                                             <StackPanel Grid.Column="1" Margin="10,0,0,0">
                                                 <TextBlock Text="DoQ Upstream" FontSize="12" Foreground="{DynamicResource TextSecondaryBrush}" Margin="0,0,0,6"/>
@@ -2390,6 +2387,8 @@ function Apply-Localization {
                                                         <TextBox x:Name="txtProfileScheduleDays" Style="{StaticResource ModernTextBox}" Text="Every day"/>
                                                     </StackPanel>
                                                 </Grid>
+                                                <TextBlock x:Name="txtProfileNextRun" FontSize="12" Foreground="{DynamicResource TextSecondaryBrush}" TextWrapping="Wrap" Margin="0,10,0,0"/>
+                                                <TextBlock Text="NetForge has to be running at that time. A run missed by up to 15 minutes, for example while the PC slept, still happens once." FontSize="11" Foreground="{DynamicResource TextMutedBrush}" TextWrapping="Wrap" Margin="0,4,0,0"/>
                                             </StackPanel>
                                         </Border>
 
@@ -2642,6 +2641,7 @@ function Apply-Localization {
                                         <Grid.RowDefinitions>
                                             <RowDefinition Height="Auto"/>
                                             <RowDefinition Height="Auto"/>
+                                            <RowDefinition Height="Auto"/>
                                         </Grid.RowDefinitions>
 
                                         <WrapPanel Grid.Row="0" Margin="0,0,0,16">
@@ -2655,6 +2655,13 @@ function Apply-Localization {
                                             <Button x:Name="btnCableDiagnostics" Content="Cable Diag" Style="{StaticResource ModernButton}" Margin="0,0,12,0" ToolTip="Run cable and transceiver diagnostics on the selected adapter"/>
                                             <Button x:Name="btnNslookup" Content="NSLookup" Style="{StaticResource ModernButton}" Margin="0,0,12,0"/>
                                             <Button x:Name="btnRdapLookup" Content="RDAP Lookup" Style="{StaticResource ModernButton}"/>
+                                        </WrapPanel>
+
+                                        <WrapPanel Grid.Row="2" Margin="0,14,0,0">
+                                            <TextBlock Text="Packet captures to keep" FontSize="12" Foreground="{DynamicResource TextSecondaryBrush}" VerticalAlignment="Center" Margin="0,0,10,0"/>
+                                            <TextBox x:Name="txtPacketCaptureKeep" Style="{StaticResource ModernTextBox}" Width="60" Text="5" Margin="0,0,12,0" ToolTip="From 1 to 100. When a new capture starts, NetForge deletes the oldest ones past this number."/>
+                                            <TextBlock x:Name="txtPacketCaptureStorage" FontSize="12" Foreground="{DynamicResource TextMutedBrush}" VerticalAlignment="Center" Margin="0,0,12,0"/>
+                                            <Button x:Name="btnOpenCaptureFolder" Content="Open Folder" Style="{StaticResource ModernButton}" Padding="14,8"/>
                                         </WrapPanel>
 
                                         <Border Grid.Row="1" Background="{DynamicResource BgPrimaryBrush}" CornerRadius="6" Padding="16" MaxHeight="250">
@@ -3438,12 +3445,6 @@ function Save-UiThemeSelection {
     } catch {
         Update-Status "Theme is $themeName until you close NetForge. $($_.Exception.Message)" -Type Error
     }
-}
-
-function Resolve-CompactModeSetting {
-    param($Value)
-
-    return (ConvertTo-SettingsBoolean -Value $Value -DefaultValue $false)
 }
 
 function ConvertTo-ScaledThickness {
@@ -4575,6 +4576,10 @@ function Invoke-AdapterIPTarget {
         Get-DefaultRouteRows -InterfaceIndex $Adapter.ifIndex -AddressFamily IPv4 |
             Where-Object { Test-ManualRouteRow -Route $_ } |
             Remove-NetRoute -Confirm:$false -ErrorAction Stop
+        $leftover = @(Get-DhcpLeftoverList -InterfaceIndex $Adapter.ifIndex)
+        if ($leftover.Count -gt 0) {
+            $script:NetworkApplyNotes += "The switch to DHCP isn't complete: $($leftover -join ', ')."
+        }
     } else {
         Set-NetIPInterface -InterfaceIndex $Adapter.ifIndex -AddressFamily IPv4 -Dhcp Disabled -ErrorAction Stop
         Set-AdapterStaticAddresses -InterfaceIndex $Adapter.ifIndex -AddressFamily IPv4 `
@@ -4587,6 +4592,26 @@ function Invoke-AdapterIPTarget {
             -Addresses ([pscustomobject]@{ IPAddress = $Target.IPv6Address; PrefixLength = $Target.IPv6PrefixLength }) `
             -Gateways ([pscustomobject]@{ NextHop = $Target.IPv6Gateway; RouteMetric = $null })
     }
+}
+
+function Get-DhcpLeftoverList {
+    param([int]$InterfaceIndex)
+
+    $found = @()
+    $interface = Get-NetIPInterface -InterfaceIndex $InterfaceIndex -AddressFamily IPv4 -ErrorAction SilentlyContinue | Select-Object -First 1
+    if ([string]$interface.Dhcp -ne "Enabled") { $found += "DHCP is still off" }
+
+    # The persistent store is what Windows uses again after a restart or when the cable is plugged back in.
+    foreach ($store in "ActiveStore", "PersistentStore") {
+        Get-NetIPAddress -InterfaceIndex $InterfaceIndex -AddressFamily IPv4 -PolicyStore $store -ErrorAction SilentlyContinue |
+            Where-Object { $_.PrefixOrigin -eq "Manual" -and $_.IPAddress -notlike "169.254.*" } |
+            ForEach-Object { $found += "the address $($_.IPAddress) is still set" }
+        Get-NetRoute -InterfaceIndex $InterfaceIndex -DestinationPrefix "0.0.0.0/0" -PolicyStore $store -ErrorAction SilentlyContinue |
+            Where-Object { Test-ManualRouteRow -Route $_ } |
+            ForEach-Object { $found += "the gateway $($_.NextHop) is still set" }
+    }
+
+    return @($found | Select-Object -Unique)
 }
 
 function Get-AddressRemovalList {
@@ -4636,7 +4661,21 @@ function Invoke-AdapterDNSTarget {
         throw "No valid DNS servers were supplied."
     }
 
+    # Setting only IPv4 servers leaves the previous IPv6 servers in place, and Windows keeps asking them.
+    if (@(Get-LeftoverIPv6DnsList -Adapter $Adapter -Servers $servers).Count -gt 0) {
+        Set-DnsClientServerAddress -InterfaceIndex $Adapter.ifIndex -ResetServerAddresses -ErrorAction Stop
+    }
     Set-DnsClientServerAddress -InterfaceIndex $Adapter.ifIndex -ServerAddresses $servers -ErrorAction Stop
+}
+
+function Get-LeftoverIPv6DnsList {
+    param(
+        $Adapter,
+        [string[]]$Servers
+    )
+
+    if (@($Servers | Where-Object { $_ -like "*:*" }).Count -gt 0) { return @() }
+    return @(Get-StaticDnsServersFromRegistry -Adapter $Adapter -AddressFamily IPv6)
 }
 
 function Test-ManualRouteRow {
@@ -7601,61 +7640,6 @@ function Invoke-DnsLookup {
 # ============================================================================
 # RDAP LOOKUP FUNCTIONS
 # ============================================================================
-function Select-RdapBootstrapEndpoint {
-    param(
-        [string]$IpAddress,
-        [pscustomobject]$BootstrapData
-    )
-
-    if ($null -eq $BootstrapData -or $null -eq $BootstrapData.services) {
-        return $null
-    }
-
-    $parsed = $null
-    if (-not [System.Net.IPAddress]::TryParse($IpAddress, [ref]$parsed)) {
-        return $null
-    }
-
-    $ipBytes = $parsed.GetAddressBytes()
-    $bestMatch = $null
-    $bestPrefix = -1
-
-    foreach ($service in $BootstrapData.services) {
-        $prefixes = @($service[0])
-        $urls = @($service[1])
-
-        foreach ($cidr in $prefixes) {
-            $parts = $cidr -split '/'
-            if ($parts.Count -ne 2) { continue }
-            $netAddr = $null
-            $prefixLen = 0
-            if (-not [System.Net.IPAddress]::TryParse($parts[0], [ref]$netAddr)) { continue }
-            if (-not [int]::TryParse($parts[1], [ref]$prefixLen)) { continue }
-            if ($netAddr.AddressFamily -ne $parsed.AddressFamily) { continue }
-
-            $netBytes = $netAddr.GetAddressBytes()
-            $fullBytes = [Math]::Floor($prefixLen / 8)
-            $remainBits = $prefixLen % 8
-            $match = $true
-
-            for ($i = 0; $i -lt $fullBytes -and $i -lt $netBytes.Count; $i++) {
-                if ($ipBytes[$i] -ne $netBytes[$i]) { $match = $false; break }
-            }
-            if ($match -and $remainBits -gt 0 -and $fullBytes -lt $netBytes.Count) {
-                $mask = [byte](0xFF -shl (8 - $remainBits))
-                if (($ipBytes[$fullBytes] -band $mask) -ne ($netBytes[$fullBytes] -band $mask)) { $match = $false }
-            }
-
-            if ($match -and $prefixLen -gt $bestPrefix) {
-                $bestPrefix = $prefixLen
-                $bestMatch = $urls | Select-Object -First 1
-            }
-        }
-    }
-
-    return $bestMatch
-}
-
 function Format-RdapLookupReport {
     param(
         [string]$QueryAddress,
@@ -8890,6 +8874,10 @@ function Invoke-DnsApplyHealthPreview {
 
     $targetServers = @($Target.Servers | Where-Object { -not [string]::IsNullOrWhiteSpace($_) } | Select-Object -Unique)
     $lines += "Target resolver(s): $($targetServers -join ', ')"
+    $leftoverIPv6 = @(Get-LeftoverIPv6DnsList -Adapter $Adapter -Servers $targetServers)
+    if ($leftoverIPv6.Count -gt 0) {
+        $lines += "These IPv6 DNS servers will be removed: $($leftoverIPv6 -join ', ')"
+    }
 
     $leak = Get-DnsConfigLeakResult -AdapterServers $adapterDns -TargetServers $targetServers
     $leakState = if ($null -eq $leak.Success) { "INFO" } elseif ($leak.Success) { "OK" } else { "WARN" }
@@ -9574,19 +9562,11 @@ function Invoke-ApplyNextDnsEndpoint {
 }
 
 function Resolve-DoqProxyPath {
-    $pathText = $script:txtDoqProxyPath.Text.Trim()
-    if ([string]::IsNullOrWhiteSpace($pathText)) { return $null }
-
-    if (Test-Path -LiteralPath $pathText -PathType Leaf) {
-        $resolved = (Resolve-Path -LiteralPath $pathText).Path
-        if ($resolved -notmatch '\.exe$') { return $null }
-        return $resolved
-    }
-
-    $command = Get-Command $pathText -ErrorAction SilentlyContinue
-    if ($command -and $command.Source -match '\.exe$') { return $command.Source }
-
-    return $null
+    # NetForge runs this file as administrator, so it never looks one up on PATH or in the current folder.
+    $pathText = $script:txtDoqProxyPath.Text.Trim().Trim('"')
+    if ($pathText -notmatch '^([A-Za-z]:\\|\\\\).+\.exe$') { return $null }
+    if (-not (Test-Path -LiteralPath $pathText -PathType Leaf)) { return $null }
+    return (Resolve-Path -LiteralPath $pathText).ProviderPath
 }
 
 function Get-DoqProxyConfiguration {
@@ -9609,7 +9589,7 @@ function Test-DoqProxyConfiguration {
     $errors = @()
 
     if ([string]::IsNullOrWhiteSpace($Config.ProxyPath)) {
-        $errors += "dnsproxy.exe was not found. Enter a full path or place it on PATH."
+        $errors += "Enter the full path to an existing dnsproxy.exe, for example C:\Tools\dnsproxy.exe."
     }
     if ($Config.Upstream -notmatch '^quic://[^\s]+$') {
         $errors += "DoQ upstream must start with quic://."
@@ -9628,13 +9608,17 @@ function Test-DoqProxyConfiguration {
 }
 
 function Get-DoqProxyTrustReport {
-    param([string]$ProxyPath)
+    param(
+        [string]$ProxyPath,
+        [switch]$WithoutRunning
+    )
 
     $report = [pscustomobject]@{
         FullPath = $ProxyPath
         Version = $null
         SHA256 = $null
         Authenticode = $null
+        Signer = $null
         ModifiedTime = $null
     }
 
@@ -9645,6 +9629,7 @@ function Get-DoqProxyTrustReport {
     try {
         $item = Get-Item -LiteralPath $ProxyPath -ErrorAction Stop
         $report.ModifiedTime = $item.LastWriteTime.ToString('o')
+        $report.Version = [string]$item.VersionInfo.FileVersion
     } catch { }
 
     try {
@@ -9658,9 +9643,13 @@ function Get-DoqProxyTrustReport {
         if (Get-Command 'Get-AuthenticodeSignature' -ErrorAction SilentlyContinue) {
             $sig = Get-AuthenticodeSignature -LiteralPath $ProxyPath -ErrorAction Stop
             $report.Authenticode = $sig.Status.ToString()
+            if ($sig.SignerCertificate) { $report.Signer = $sig.SignerCertificate.Subject }
         }
     } catch { }
 
+    if ($WithoutRunning) { return $report }
+
+    $report.Version = $null
     try {
         $versionOutput = & $ProxyPath --version 2>&1 | Out-String
         if ($LASTEXITCODE -eq 0 -and -not [string]::IsNullOrWhiteSpace($versionOutput.Trim())) {
@@ -9679,9 +9668,44 @@ function Format-DoqProxyTrustLines {
     if ($Report.Version) { $lines += "Version: $($Report.Version)" }
     if ($Report.SHA256) { $lines += "SHA256: $($Report.SHA256)" }
     if ($Report.Authenticode) { $lines += "Authenticode: $($Report.Authenticode)" }
+    if ($Report.Signer) { $lines += "Signed by: $($Report.Signer)" }
     if ($Report.ModifiedTime) { $lines += "Modified: $($Report.ModifiedTime)" }
     if ($lines.Count -eq 0) { $lines += "No binary trust information available." }
     return $lines
+}
+
+function Get-DoqProxyVersionWarning {
+    param([string]$VersionText)
+
+    if ($VersionText -notmatch '(\d+)\.(\d+)\.(\d+)') { return "" }
+    if ([version]"$($Matches[1]).$($Matches[2]).$($Matches[3])" -ge [version]"0.83.1") { return "" }
+    return "This dnsproxy is older than 0.83.1, and those versions have published security advisories. Get a newer one from https://github.com/AdguardTeam/dnsproxy/releases"
+}
+
+function Confirm-DoqProxyFile {
+    param([string]$ProxyPath)
+
+    # The first click on a new or changed file only shows what it is. The next one runs it.
+    $report = Get-DoqProxyTrustReport -ProxyPath $ProxyPath -WithoutRunning
+    if ([string]::IsNullOrWhiteSpace($report.SHA256)) { throw "NetForge couldn't read $ProxyPath to check it." }
+    if ([string](Get-AppSettings)["DoqProxyReviewedSha256"] -eq $report.SHA256) { return $true }
+
+    $lines = @("NetForge hasn't run this file before. Check the details, then click again to run it.") + (Format-DoqProxyTrustLines -Report $report)
+    if ([string]::IsNullOrWhiteSpace($report.Version)) { $lines += "Version: not stated in the file, so it shows after the next click." }
+    if (-not $report.Signer) { $lines += "Signed by: nobody" }
+    $script:txtDoqProxyStatus.Text = $lines -join "`n"
+    Save-AppSetting -Name "DoqProxyReviewedSha256" -Value $report.SHA256
+    Update-Status "Check the dnsproxy details before it runs" -Type Warning
+    return $false
+}
+
+function Select-DoqProxyFile {
+    $dialog = New-Object System.Windows.Forms.OpenFileDialog
+    $dialog.Filter = "Executable Files (*.exe)|*.exe"
+    $dialog.Title = "Select dnsproxy.exe"
+    if ($dialog.ShowDialog() -eq [System.Windows.Forms.DialogResult]::OK) {
+        $script:txtDoqProxyPath.Text = $dialog.FileName
+    }
 }
 
 function Get-DoqProxyLogPaths {
@@ -9758,6 +9782,7 @@ function Invoke-ValidateDoqProxy {
     }
 
     try {
+        if (-not (Confirm-DoqProxyFile -ProxyPath $config.ProxyPath)) { return $false }
         $trustReport = Get-DoqProxyTrustReport -ProxyPath $config.ProxyPath
         $trustLines = Format-DoqProxyTrustLines -Report $trustReport
 
@@ -9767,8 +9792,15 @@ function Invoke-ValidateDoqProxy {
             return $false
         }
 
-        $script:txtDoqProxyStatus.Text = "Ready.`n" + ($trustLines -join "`n")
         Write-OperationLog -Action "DoQ proxy validated" -Result "Info" -Detail ($trustLines -join " | ")
+        $versionWarning = Get-DoqProxyVersionWarning -VersionText $trustReport.Version
+        if ($versionWarning) {
+            $script:txtDoqProxyStatus.Text = "$versionWarning`n" + ($trustLines -join "`n")
+            Update-Status "This dnsproxy version has known security problems" -Type Warning
+            return $true
+        }
+
+        $script:txtDoqProxyStatus.Text = "Ready.`n" + ($trustLines -join "`n")
         Update-Status "DoQ proxy configuration validated" -Type Success
         return $true
     } catch {
@@ -9803,6 +9835,9 @@ function Invoke-StartDoqProxy {
     }
 
     try {
+        if (-not (Confirm-DoqProxyFile -ProxyPath $config.ProxyPath)) { return }
+        $trustReport = Get-DoqProxyTrustReport -ProxyPath $config.ProxyPath
+
         if (-not (Test-Path -LiteralPath $script:LogsPath)) {
             New-Item -Path $script:LogsPath -ItemType Directory -Force | Out-Null
         }
@@ -9832,11 +9867,16 @@ function Invoke-StartDoqProxy {
             throw "dnsproxy exited immediately with code $exitCode.$stderrSnippet"
         }
 
-        $trustReport = Get-DoqProxyTrustReport -ProxyPath $config.ProxyPath
         Write-OperationLog -Action "DoQ proxy started" -Result "Info" -Detail "PID $($script:DoqProxyProcess.Id) path=$($config.ProxyPath) SHA256=$($trustReport.SHA256) stdout=$($logPaths.StdoutPath)"
 
         $script:txtDoqProxyStatus.Text = "DoQ proxy running on $($config.ListenAddress):$($config.ListenPort). PID $($script:DoqProxyProcess.Id).`nLogs: $($logPaths.StdoutPath)"
-        Update-Status "DoQ proxy started" -Type Success
+        $versionWarning = Get-DoqProxyVersionWarning -VersionText $trustReport.Version
+        if ($versionWarning) {
+            $script:txtDoqProxyStatus.Text += "`n$versionWarning"
+            Update-Status "DoQ proxy started, but this dnsproxy version has known security problems" -Type Warning
+        } else {
+            Update-Status "DoQ proxy started" -Type Success
+        }
     } catch {
         $script:txtDoqProxyStatus.Text = "Failed to start DoQ proxy: $($_.Exception.Message)"
         Update-Status "DoQ proxy start failed" -Type Error
@@ -9882,7 +9922,7 @@ function Invoke-ApplyDoqLocalResolver {
     }
 
     try {
-        Set-DnsClientServerAddress -InterfaceIndex $adapter.ifIndex -ServerAddresses @($config.ListenAddress) -ErrorAction Stop
+        Invoke-AdapterDNSTarget -Adapter $adapter -Target ([pscustomobject]@{ UseAutomatic = $false; Servers = @($config.ListenAddress) })
         $script:txtDoqProxyStatus.Text = "Adapter '$($adapter.Name)' now uses local DoQ proxy DNS at $($config.ListenAddress)."
         Update-Status "Local DoQ proxy DNS applied to $($adapter.Name)" -Type Success
         Update-AdapterDetails
@@ -10066,31 +10106,67 @@ function Get-ProfileScheduleDescription {
     return "$time $daysText"
 }
 
-function Test-ProfileScheduleDue {
+function Get-ProfileScheduleRuns {
     param(
         [pscustomobject]$ProfileData,
-        [datetime]$Now = (Get-Date)
+        [datetime]$Now
     )
 
-    if (-not [bool](Get-ProfileProperty -ProfileData $ProfileData -Name "ScheduleEnabled" -DefaultValue $false)) { return $false }
+    # Every run from yesterday through the same weekday next week.
+    if (-not [bool](Get-ProfileProperty -ProfileData $ProfileData -Name "ScheduleEnabled" -DefaultValue $false)) { return }
 
     $timeResult = Normalize-ProfileScheduleTime -Time ([string](Get-ProfileProperty -ProfileData $ProfileData -Name "ScheduleTime" -DefaultValue ""))
-    if (-not $timeResult.IsValid) { return $false }
+    if (-not $timeResult.IsValid) { return }
 
     $daysResult = Normalize-ProfileScheduleDays -Days (Get-ProfileProperty -ProfileData $ProfileData -Name "ScheduleDays" -DefaultValue @()) -DefaultToEveryDay
-    if (-not $daysResult.IsValid) { return $false }
-    if (@($daysResult.Days) -notcontains $Now.DayOfWeek.ToString()) { return $false }
+    if (-not $daysResult.IsValid) { return }
 
-    return ($timeResult.Time -eq ("{0:D2}:{1:D2}" -f $Now.Hour, $Now.Minute))
+    foreach ($offset in -1..7) {
+        $run = $Now.Date.AddDays($offset).Add([timespan]$timeResult.Time)
+        if (@($daysResult.Days) -contains $run.DayOfWeek.ToString()) { $run }
+    }
 }
 
-function Get-ProfileScheduleDueKey {
+function Get-ProfileDueRun {
     param(
         [pscustomobject]$ProfileData,
         [datetime]$Now = (Get-Date)
     )
 
-    return "$($ProfileData.Name)|$($Now.ToString('yyyyMMdd'))|$([string](Get-ProfileProperty -ProfileData $ProfileData -Name 'ScheduleTime' -DefaultValue ''))"
+    # A run missed by up to 15 minutes still counts, for example when the PC was asleep.
+    return Get-ProfileScheduleRuns -ProfileData $ProfileData -Now $Now |
+        Where-Object { $_ -le $Now -and ($Now - $_).TotalMinutes -lt 16 } |
+        Select-Object -Last 1
+}
+
+function Get-ProfileNextRun {
+    param(
+        [pscustomobject]$ProfileData,
+        [datetime]$Now = (Get-Date)
+    )
+
+    return Get-ProfileScheduleRuns -ProfileData $ProfileData -Now $Now | Where-Object { $_ -gt $Now } | Select-Object -First 1
+}
+
+function Format-ScheduleRunTime {
+    param([datetime]$Run)
+
+    return "$($Run.ToString('dddd, MMMM d')) at $($Run.ToString('t'))"
+}
+
+function Update-ProfileNextRunText {
+    $next = Get-ProfileNextRun -ProfileData ([pscustomobject]@{
+        ScheduleEnabled = ($script:chkProfileSchedule.IsChecked -eq $true)
+        ScheduleTime = $script:txtProfileScheduleTime.Text
+        ScheduleDays = $script:txtProfileScheduleDays.Text
+    })
+    $script:txtProfileNextRun.Text = if ($null -ne $next) {
+        "Next run: $(Format-ScheduleRunTime -Run $next)"
+    } elseif ($script:chkProfileSchedule.IsChecked) {
+        "No next run. Enter a time such as 08:00 and at least one day."
+    } else {
+        "No next run. The schedule is off."
+    }
 }
 
 function Get-WlanXmlElementText {
@@ -10513,6 +10589,31 @@ function Set-SystemProxyState {
     Set-ItemProperty -LiteralPath $path -Name ProxyEnable -Value ($(if ($Enabled) { 1 } else { 0 })) -ErrorAction Stop
     Set-ItemProperty -LiteralPath $path -Name ProxyServer -Value $Server -ErrorAction Stop
     Set-ItemProperty -LiteralPath $path -Name ProxyOverride -Value $Bypass -ErrorAction Stop
+
+    try {
+        Send-SystemProxyChangeNotice
+    } catch {
+        Write-OperationLog -Action "System proxy" -Result "NoticeFailed" -Detail $_.Exception.Message
+        $script:NetworkApplyNotes += "Restart open programs to make them use the new proxy setting."
+    }
+}
+
+function Send-SystemProxyChangeNotice {
+    # Open programs keep the old proxy until WinINet tells them to read the settings again.
+    if (-not ("NetForge.WinInet" -as [type])) {
+        Add-Type -Namespace NetForge -Name WinInet -MemberDefinition @'
+[System.Runtime.InteropServices.DllImport("wininet.dll", CharSet = System.Runtime.InteropServices.CharSet.Unicode, SetLastError = true)]
+[return: System.Runtime.InteropServices.MarshalAs(System.Runtime.InteropServices.UnmanagedType.Bool)]
+public static extern bool InternetSetOption(System.IntPtr hInternet, int dwOption, System.IntPtr lpBuffer, int dwBufferLength);
+'@
+    }
+
+    # 95 is INTERNET_OPTION_PROXY_SETTINGS_CHANGED and 37 is INTERNET_OPTION_REFRESH.
+    foreach ($option in 95, 37) {
+        if (-not [NetForge.WinInet]::InternetSetOption([IntPtr]::Zero, $option, [IntPtr]::Zero, 0)) {
+            throw (New-Object System.ComponentModel.Win32Exception([System.Runtime.InteropServices.Marshal]::GetLastWin32Error()))
+        }
+    }
 }
 
 function Get-DefaultPrinterName {
@@ -11066,6 +11167,8 @@ function Get-KnownSettingNames {
         'DiscordWebhookUrl',
         'DiscordWebhookUrlProtected',
         'AppRoutingPolicies',
+        'PacketCaptureKeepCount',
+        'DoqProxyReviewedSha256',
         'UpdatedAt'
     )
 }
@@ -12648,39 +12751,40 @@ function Invoke-ScheduledProfileSwitch {
         [string]$Trigger = "ScheduleTimer"
     )
 
-    $dueProfiles = @()
+    # With more than one run waiting, the latest one wins.
+    $profile = $null
+    $dueRun = $script:LastScheduledRunTime
+    $dueNames = @()
     foreach ($candidate in Get-Profiles) {
-        if (Test-ProfileScheduleDue -ProfileData $candidate -Now $Now) {
-            $dueProfiles += $candidate
+        $run = Get-ProfileDueRun -ProfileData $candidate -Now $Now
+        if ($null -eq $run -or $run -le $script:LastScheduledRunTime) { continue }
+        $dueNames += $candidate.Name
+        if ($run -gt $dueRun) {
+            $profile = $candidate
+            $dueRun = $run
         }
     }
 
-    if ($dueProfiles.Count -eq 0) { return }
+    if ($null -eq $profile) { return }
 
-    $profile = $dueProfiles[0]
-    $dueKey = Get-ProfileScheduleDueKey -ProfileData $profile -Now $Now
-    if ($script:LastScheduledProfileKey -eq $dueKey) {
-        Write-OperationLog -Action "Profile schedule" -Result "Skipped" -Detail "Trigger=$Trigger; Profile=$($profile.Name); already applied for this minute"
-        return
-    }
+    # The next tick tries again, so a change that is still running doesn't cost the scheduled one.
+    if ($script:NetworkChangeRunning) { return }
 
     $adapter = Get-ScheduledProfileAdapter
     if ($null -eq $adapter) {
         Write-OperationLog -Action "Profile schedule" -Result "NoAdapter" -Detail "Trigger=$Trigger; Profile=$($profile.Name)"
-        Update-Status "Scheduled profile '$($profile.Name)' skipped: no active adapter" -Type Warning
+        Update-Status "Scheduled profile '$($profile.Name)' is waiting for an active adapter" -Type Warning
         return
     }
 
-    if ($dueProfiles.Count -gt 1) {
-        $skipped = @($dueProfiles | Select-Object -Skip 1 | ForEach-Object { $_.Name }) -join ", "
+    if ($dueNames.Count -gt 1) {
+        $skipped = @($dueNames | Where-Object { $_ -ne $profile.Name }) -join ", "
         Write-OperationLog -Action "Profile schedule" -Result "MultipleDue" -Detail "Trigger=$Trigger; Applying=$($profile.Name); Skipped=$skipped"
     }
 
     Write-OperationLog -Action "Profile schedule" -Result "Due" -Detail "Trigger=$Trigger; Profile=$($profile.Name); Adapter=$($adapter.Name); Time=$($Now.ToString('o'))"
-    $applied = Invoke-ApplyProfileObject -ProfileData $profile -Adapter $adapter -Source "Scheduled"
-    if ($applied) {
-        $script:LastScheduledProfileKey = $dueKey
-    }
+    $script:LastScheduledRunTime = $dueRun
+    [void](Invoke-ApplyProfileObject -ProfileData $profile -Adapter $adapter -Source "Scheduled")
 }
 
 function Format-AutoApplyInspectorLine {
@@ -12759,7 +12863,7 @@ function Format-AutoApplyInspectorReport {
     }
 
     if ($null -ne $NextScheduled) {
-        $parts += "Next scheduled: $($NextScheduled.Name) at $($NextScheduled.ScheduleDescription)"
+        $parts += "Next scheduled: $($NextScheduled.Name), $($NextScheduled.RunTime)"
     }
 
     $parts += ""
@@ -12791,13 +12895,12 @@ function Invoke-RefreshAutoApplyInspector {
         }
 
         $nextScheduled = $null
+        $nextRun = [datetime]::MaxValue
         foreach ($candidate in $profiles) {
-            if (Test-ProfileScheduleDue -ProfileData $candidate -Now (Get-Date)) {
-                $nextScheduled = [pscustomobject]@{
-                    Name = $candidate.Name
-                    ScheduleDescription = Get-ProfileScheduleDescription -ProfileData $candidate
-                }
-                break
+            $run = Get-ProfileNextRun -ProfileData $candidate
+            if ($null -ne $run -and $run -lt $nextRun) {
+                $nextRun = $run
+                $nextScheduled = [pscustomobject]@{ Name = $candidate.Name; RunTime = Format-ScheduleRunTime -Run $run }
             }
         }
 
@@ -12936,6 +13039,11 @@ function Show-ProfileDiff {
     }
     Add-DiffLine -Label "DNS Mode" -CurrentValue $currentDnsMode -TargetValue $targetDnsMode
     Add-DiffLine -Label "DNS Servers" -CurrentValue $(if ($currentDns -and $currentDns.ServerAddresses) { $currentDns.ServerAddresses -join ", " } else { "" }) -TargetValue $(if ($script:chkProfileDnsDHCP.IsChecked) { "Automatic" } else { (@($script:txtProfileDns1.Text.Trim(), $script:txtProfileDns2.Text.Trim()) | Where-Object { $_ }) -join ", " })
+    if (-not $script:chkProfileDnsDHCP.IsChecked) {
+        foreach ($removed in @(Get-LeftoverIPv6DnsList -Adapter $adapter -Servers @($script:txtProfileDns1.Text.Trim(), $script:txtProfileDns2.Text.Trim()))) {
+            $script:profileDiffLines += "[remove] DNS Server: $removed"
+        }
+    }
     Add-DiffLine -Label "Auto-Apply" -CurrentValue "--" -TargetValue $(if ($script:chkProfileAutoApply.IsChecked) { "Enabled" } else { "Disabled" })
     $schedulePreview = if ($script:chkProfileSchedule.IsChecked) {
         $dayPreview = ConvertTo-ProfileScheduleDaysText -Days $script:txtProfileScheduleDays.Text
@@ -13703,28 +13811,6 @@ function Get-AppRoutingPolicyRepairPlan {
         SkippedPolicies = @($skippedPolicies)
         HasChanges = (($rulesToCreate.Count + $rulesToRemove.Count) -gt 0)
     }
-}
-
-function Format-AppRoutingRuleRows {
-    param([object[]]$Rules)
-
-    $ruleList = @($Rules)
-    if ($ruleList.Count -eq 0) {
-        return "No NetForge app interface guards are installed."
-    }
-
-    $sb = New-Object System.Text.StringBuilder
-    foreach ($rule in $ruleList) {
-        $program = if ($rule.Program) { [string]$rule.Program } else { "Any program" }
-        $interfaceAlias = if ($rule.InterfaceAlias) { [string]$rule.InterfaceAlias } else { "Any interface" }
-        $enabled = if ($rule.Enabled) { [string]$rule.Enabled } else { "Unknown" }
-        $sb.AppendLine([string]$rule.DisplayName) | Out-Null
-        $sb.AppendLine("  Program: $program") | Out-Null
-        $sb.AppendLine("  Blocked interface: $interfaceAlias") | Out-Null
-        $sb.AppendLine("  Enabled: $enabled") | Out-Null
-    }
-
-    return $sb.ToString()
 }
 
 function Get-AppRoutingFirewallRules {
@@ -15607,6 +15693,73 @@ function Get-PacketCaptureFileSet {
     }
 }
 
+function Get-PacketCaptureList {
+    param([string]$Directory)
+
+    # The .etl and .pcapng of one capture share a name, so they count as one and go together.
+    if (-not (Test-Path -LiteralPath $Directory)) { return @() }
+    return @(Get-ChildItem -LiteralPath $Directory -Filter "netforge-capture-*" -File |
+        Where-Object { $_.Extension -in ".etl", ".pcapng" } |
+        Group-Object -Property BaseName |
+        Sort-Object -Property Name -Descending)
+}
+
+function Remove-OldPacketCaptures {
+    param(
+        [string]$Directory,
+        [int]$Keep
+    )
+
+    $removed = 0
+    foreach ($capture in @(Get-PacketCaptureList -Directory $Directory | Select-Object -Skip $Keep)) {
+        try {
+            $capture.Group | Remove-Item -Force -ErrorAction Stop
+            $removed++
+        } catch {
+            Write-OperationLog -Action "Packet capture" -Result "CleanupFailed" -Detail $_.Exception.Message
+        }
+    }
+    return $removed
+}
+
+function Update-PacketCaptureStorageText {
+    $captures = @(Get-PacketCaptureList -Directory (Get-PacketCaptureDirectory))
+    $bytes = ($captures | ForEach-Object { $_.Group } | Measure-Object -Property Length -Sum).Sum
+    $label = if ($captures.Count -eq 1) { "1 capture" } else { "$($captures.Count) captures" }
+    $script:txtPacketCaptureStorage.Text = "$label on disk, $(([double]$bytes / 1MB).ToString('N1')) MB"
+}
+
+function Save-PacketCaptureKeepCount {
+    $text = $script:txtPacketCaptureKeep.Text.Trim()
+    if ($text -notmatch '^([1-9]\d?|100)$') {
+        $script:txtPacketCaptureKeep.Text = [string]$script:PacketCaptureKeepCount
+        Update-Status "Enter a number of captures from 1 to 100" -Type Warning
+        return
+    }
+    if ([int]$text -eq $script:PacketCaptureKeepCount) { return }
+
+    try {
+        Save-AppSetting -Name "PacketCaptureKeepCount" -Value ([int]$text)
+        $script:PacketCaptureKeepCount = [int]$text
+        Update-Status "NetForge keeps the newest $text packet captures" -Type Success
+    } catch {
+        Update-Status "Could not save the number of captures: $($_.Exception.Message)" -Type Error
+    }
+}
+
+function Open-PacketCaptureFolder {
+    try {
+        $directory = Get-PacketCaptureDirectory
+        if (-not (Test-Path -LiteralPath $directory)) {
+            New-Item -Path $directory -ItemType Directory -Force -ErrorAction Stop | Out-Null
+        }
+        Update-PacketCaptureStorageText
+        Start-Process -FilePath "$env:SystemRoot\explorer.exe" -ArgumentList "`"$directory`"" -ErrorAction Stop
+    } catch {
+        Update-Status "Could not open the capture folder: $($_.Exception.Message)" -Type Error
+    }
+}
+
 function Get-PacketCaptureToolStatus {
     $pktmon = Get-Command pktmon.exe -ErrorAction SilentlyContinue
     $wireshark = Get-Command wireshark.exe -ErrorAction SilentlyContinue
@@ -15676,9 +15829,14 @@ function Start-PacketCapture {
     $script:PacketCaptureEtlPath = $files.EtlPath
     $script:PacketCapturePcapPath = $files.PcapPath
     $script:btnPacketCapture.Content = Get-UiString -Key "button.packetCapture.stop" -DefaultValue "Stop Capture"
-    Set-DiagOutput "Packet capture running on NIC components.`nETL: $($files.EtlPath)`nClick Stop Capture to convert to PCAPNG."
+    # The new capture counts too, even when pktmon hasn't created its file yet.
+    $keepOthers = $script:PacketCaptureKeepCount - [int](-not (Test-Path -LiteralPath $files.EtlPath))
+    $removed = Remove-OldPacketCaptures -Directory $captureDir -Keep $keepOthers
+    $removedText = if ($removed -gt 0) { "`nDeleted $removed older capture$(if ($removed -ne 1) { 's' }) to keep the newest $($script:PacketCaptureKeepCount)." } else { "" }
+    Update-PacketCaptureStorageText
+    Set-DiagOutput "Packet capture running on NIC components.`nETL: $($files.EtlPath)`nClick Stop Capture to convert to PCAPNG.$removedText"
     Update-Status "Packet capture running"
-    Write-OperationLog -Action "Packet capture" -Result "Started" -Detail "ETL=$($files.EtlPath)"
+    Write-OperationLog -Action "Packet capture" -Result "Started" -Detail "ETL=$($files.EtlPath); OldCapturesDeleted=$removed"
 }
 
 function Stop-PacketCapture {
@@ -15713,6 +15871,7 @@ function Stop-PacketCapture {
         Update-Status "Packet capture conversion failed" -Type Error
         Write-OperationLog -Action "Packet capture" -Result "Failed" -Detail $_.Exception.Message
     }
+    Update-PacketCaptureStorageText
 }
 
 function Toggle-PacketCapture {
@@ -16719,6 +16878,11 @@ $lstProfiles.Add_SelectionChanged({
     Load-ProfileToEditor
 })
 
+$chkProfileSchedule.Add_Checked({ Update-ProfileNextRunText })
+$chkProfileSchedule.Add_Unchecked({ Update-ProfileNextRunText })
+$txtProfileScheduleTime.Add_TextChanged({ Update-ProfileNextRunText })
+$txtProfileScheduleDays.Add_TextChanged({ Update-ProfileNextRunText })
+Update-ProfileNextRunText
 $txtProfileDns1.Add_TextChanged({ Update-ProfileDnsWarning })
 $txtProfileDns2.Add_TextChanged({ Update-ProfileDnsWarning })
 $chkProfileDnsDHCP.Add_Checked({ Update-ProfileDnsWarning })
@@ -16761,6 +16925,7 @@ $btnRegisterDoh.Add_Click({ Register-DohEncryption })
 $btnRegisterDot.Add_Click({ Register-DotEncryption })
 $btnTestEncryptedDns.Add_Click({ Invoke-EncryptedDnsHealthTest })
 $btnValidateDoqProxy.Add_Click({ Invoke-ValidateDoqProxy })
+$btnBrowseDoqProxy.Add_Click({ Select-DoqProxyFile })
 $btnStartDoqProxy.Add_Click({ Invoke-StartDoqProxy })
 $btnStopDoqProxy.Add_Click({ Invoke-StopDoqProxy })
 $btnApplyDoqLocalDns.Add_Click({ Invoke-ApplyDoqLocalResolver })
@@ -16836,6 +17001,10 @@ $btnMtrTrace.Add_Click({ Toggle-MtrTrace })
 $btnPortScan.Add_Click({ Invoke-PortScan })
 $btnReachabilityWizard.Add_Click({ Invoke-ReachabilityWizard })
 $btnPacketCapture.Add_Click({ Toggle-PacketCapture })
+$btnOpenCaptureFolder.Add_Click({ Open-PacketCaptureFolder })
+$txtPacketCaptureKeep.Add_LostFocus({ Save-PacketCaptureKeepCount })
+$txtPacketCaptureKeep.Text = [string]$script:PacketCaptureKeepCount
+Update-PacketCaptureStorageText
 $btnCableDiagnostics.Add_Click({ Invoke-CableDiagnostics })
 $btnNslookup.Add_Click({ Invoke-Nslookup })
 $btnRdapLookup.Add_Click({ Invoke-RdapLookup })
@@ -16890,6 +17059,7 @@ $script:ScheduleProfileTimer = New-Object System.Windows.Threading.DispatcherTim
 $script:ScheduleProfileTimer.Interval = [TimeSpan]::FromMinutes(1)
 $script:ScheduleProfileTimer.Add_Tick({
     Invoke-ScheduledProfileSwitch -Trigger "ScheduleTimer"
+    Update-ProfileNextRunText
 })
 $script:ScheduleProfileTimer.Start()
 
