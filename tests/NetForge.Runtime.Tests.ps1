@@ -156,3 +156,27 @@ Describe 'Late results, worker errors and closing' {
         ($script:Run.EndedAt - [long]$script:Run.Report.Closing.ClosedAt) / 1e7 | Should -BeLessThan 8
     }
 }
+
+Describe 'Diagnostics archive' {
+    BeforeAll {
+        $appPath = New-AppUnderTest -RepoRoot $script:RepoRoot -WorkPath (Join-Path $TestDrive 'app-diagnostics') -DriverPath (Join-Path $PSScriptRoot 'runtime\Diagnostics.driver.ps1')
+        $script:Run = Invoke-AppUnderTest -AppPath $appPath -LaunchMode File
+        $script:Run.ExitCode | Should -Be 0 -Because $script:Run.Console
+    }
+
+    It 'holds none of the private values, in any file or file name' {
+        $script:Run.Report.PrivacyTrue.Leaks | Should -BeNullOrEmpty
+        $script:Run.Report.PrivacyTrue.Names | Should -Contain 'Profiles/profile-01.json'
+        $script:Run.Report.PrivacyTrue.Profiles | Should -Be 3
+    }
+
+    It 'has only JSON that parses, with the network details still in it' {
+        $script:Run.Report.PrivacyTrue.BadJson | Should -BeNullOrEmpty
+        $script:Run.Report.PrivacyTrue.Address | Should -Be '10.0.0.5'
+    }
+
+    It 'copies files as they are when redaction is off' {
+        $script:Run.Report.PrivacyFalse.Names | Should -Contain 'Profiles/Plant floor.json'
+        $script:Run.Report.PrivacyFalse.Leaks | Should -Contain 'Profiles/Garbage place.json: garbage-secret'
+    }
+}

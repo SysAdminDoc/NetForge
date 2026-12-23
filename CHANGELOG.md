@@ -25,6 +25,7 @@ All notable changes to NetForge will be documented in this file.
 - Fixed a slow ping, traceroute or RDAP lookup replacing the result of a tool you started after it.
 - A speed test against a server that stops responding now gives up after 15 seconds. Closing the window no longer waits for running scans or leaves a hidden process behind.
 - Error messages from background tools now show the actual problem without PowerShell's wrapper text around it.
+- Fixed the diagnostics export. Its JSON files are always valid now, and redaction covers the proxy bypass list, mapped drive servers, profile names (file names too) and Wi-Fi networks that only appear in the logs.
 
 ## [v1.58.1] - 2026-09-28
 

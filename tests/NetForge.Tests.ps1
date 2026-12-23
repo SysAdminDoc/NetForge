@@ -1883,9 +1883,12 @@ Describe 'Diagnostics export redaction helpers' {
             'Add-DiagnosticsRedactionFile',
             'Add-DiagnosticsValue',
             'Get-DiagnosticsProxyTokens',
+            'Get-ProfileProperty',
+            'Get-DiagnosticsRedactionRules',
             'Get-DiagnosticsRedactionValues',
             'New-DiagnosticsRedactionReport',
             'ConvertTo-DiagnosticsRedactedText',
+            'ConvertTo-DiagnosticsRedactedObject',
             'New-DiagnosticsExportManifest',
             'Format-DiagnosticsExportPreview'
         )
@@ -1946,6 +1949,54 @@ Describe 'Diagnostics export redaction helpers' {
         ConvertTo-DiagnosticsRedactedText -Text $raw -Values $values -Report $report -PrivacyMode:$false | Should -Be $raw
         $report.Categories.SSIDs | Should -Be 0
         $report.Categories.ProxyServers | Should -Be 0
+    }
+
+    It 'finds names in a log line by where they sit: <Line>' -ForEach @(
+        @{ Line = 'Matched; Profile=Old site; Signature=12|Cafe | Bar|10.0.0.1|001122334455'; Keeps = 'Signature=12|[redacted-ssid]|10.0.0.1|[redacted-mac]' }
+        @{ Line = "Connecting to WiFi network 'Bob's place'..."; Keeps = "WiFi network '[redacted-ssid]'..." }
+        @{ Line = "Profile 'Old site' deleted"; Keeps = "Profile '[redacted-profile]' deleted" }
+        @{ Line = 'Applying=Old site; Skipped=Bob, Cafe'; Keeps = 'Applying=[redacted-profile]; Skipped=[redacted-profile]' }
+        @{ Line = 'PID 5 path=C:\Users\Bob Smith\dnsproxy.exe SHA256=ABC'; Keeps = 'path=[redacted-path] SHA256=ABC' }
+        @{ Line = 'Target=bobs-pc; Profile=Old site; ProcessId=7'; Keeps = 'Target=[redacted-host]; Profile=[redacted-profile]; ProcessId=7' }
+        @{ Line = 'at Invoke-Thing, D:\Old site\NetForge.ps1: line 42'; Keeps = 'at Invoke-Thing, [redacted-path]: line 42' }
+        @{ Line = 'C:\Windows\System32\netsh.exe failed'; Keeps = 'C:\Windows\System32\netsh.exe failed' }
+        @{ Line = 'Catalog hash 7cc3602a11e2.'; Keeps = 'Catalog hash 7cc3602a11e2.' }
+    ) {
+        $redacted = ConvertTo-DiagnosticsRedactedText -Text $Line -Values (Get-DiagnosticsRedactionValues)
+
+        $redacted | Should -BeLike "*$([System.Management.Automation.WildcardPattern]::Escape($Keeps))*"
+        $redacted | Should -Not -Match 'Old site|Cafe|Bob'
+    }
+
+    It 'replaces a short profile name only as a whole word' {
+        $values = Get-DiagnosticsRedactionValues -Profiles @([pscustomobject]@{ Name = 'Net'; MatchSSID = 'Forge' })
+
+        ConvertTo-DiagnosticsRedactedText -Text 'NetForge applied Net on Forge' -Values $values | Should -Be 'NetForge applied [redacted-profile] on [redacted-ssid]'
+    }
+
+    It 'redacts an object without breaking its JSON' {
+        $state = [ordered]@{
+            LogsPath = 'C:\Users\matt\AppData\Roaming\NetForge\Logs'
+            Note = 'He said "hi" to \\files\Shared Docs and left'
+            Count = 3
+            Empty = @()
+            Proxy = [pscustomobject]@{ Enabled = $true; Server = 'proxy:8080'; Bypass = '*.corp.local;<local>' }
+            Drives = @([pscustomobject]@{ DriveLetter = 'S'; RemotePath = '\\files\Shared Docs'; Persistent = $true })
+        }
+        $values = Get-DiagnosticsRedactionValues -Snapshot ([pscustomobject]@{ Environment = [pscustomobject]@{ Proxy = $state.Proxy; MappedDrives = $state.Drives } })
+        $report = New-DiagnosticsRedactionReport
+
+        $json = ConvertTo-Json -InputObject (ConvertTo-DiagnosticsRedactedObject -InputObject $state -Values $values -Report $report) -Depth 6
+        $read = $json | ConvertFrom-Json
+
+        $json | Should -Not -Match 'matt|corp\.local|files|Shared Docs'
+        $read.Note | Should -Be 'He said "hi" to \\[redacted-host]\[redacted-share] and left'
+        $read.Count | Should -Be 3
+        @($read.Empty).Count | Should -Be 0
+        $read.Proxy.Enabled | Should -BeTrue
+        $read.Proxy.Bypass | Should -Be '[redacted-proxy]'
+        @($read.Drives)[0].DriveLetter | Should -Be 'S'
+        $report.Categories.ProxyServers | Should -Be 2
     }
 
     It 'builds a diagnostics export preview manifest' {

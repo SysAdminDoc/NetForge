@@ -15483,6 +15483,8 @@ function New-DiagnosticsRedactionReport {
             GatewayMacs = 0
             LocalPaths = 0
             AdapterNames = 0
+            HostNames = 0
+            ProfileNames = 0
         }
         Files = @()
     }
@@ -15537,8 +15539,9 @@ function Get-DiagnosticsProxyTokens {
     $tokens = New-Object System.Collections.Generic.List[string]
     foreach ($part in (([string]$ProxyServer) -split '[;,]')) {
         $text = $part.Trim()
-        if ([string]::IsNullOrWhiteSpace($text)) { continue }
+        if ([string]::IsNullOrWhiteSpace($text) -or $text -eq "<local>") { continue }
         Add-DiagnosticsValue -List $tokens -Value $text
+        Add-DiagnosticsValue -List $tokens -Value $text.TrimStart("*", ".")
 
         $withoutScheme = $text -replace '^[A-Za-z][A-Za-z0-9+\-.]*://', ''
         $proxyHost = ($withoutScheme -split '/')[0]
@@ -15555,56 +15558,99 @@ function Get-DiagnosticsProxyTokens {
 function Get-DiagnosticsRedactionValues {
     param(
         [object[]]$Profiles = @(),
-        $Adapter = $null,
+        [object[]]$Adapter = @(),
+        $Snapshot = $null,
         [string]$ConfigPath = "",
         [string]$ProfilesPath = "",
-        [string]$LogsPath = ""
+        [string]$LogsPath = "",
+        [string]$DestinationPath = ""
     )
 
-    $proxyServers = New-Object System.Collections.Generic.List[string]
-    $ssids = New-Object System.Collections.Generic.List[string]
-    $gatewayMacs = New-Object System.Collections.Generic.List[string]
-    $localPaths = New-Object System.Collections.Generic.List[string]
-    $adapterNames = New-Object System.Collections.Generic.List[string]
+    $lists = @{}
+    foreach ($name in "ProxyServers", "SharePaths", "HostNames", "SSIDs", "GatewayMacs", "LocalPaths", "AdapterNames", "ProfileNames") {
+        $lists[$name] = New-Object System.Collections.Generic.List[string]
+    }
 
+    $proxyTexts = @()
+    $drives = @()
     foreach ($profile in @($Profiles | Where-Object { $_ })) {
-        if ($profile.PSObject.Properties["ProxyServer"]) {
-            foreach ($token in @(Get-DiagnosticsProxyTokens -ProxyServer ([string]$profile.ProxyServer))) {
-                Add-DiagnosticsValue -List $proxyServers -Value $token
-            }
+        $proxyTexts += Get-ProfileProperty -ProfileData $profile -Name "ProxyServer" -DefaultValue ""
+        $proxyTexts += Get-ProfileProperty -ProfileData $profile -Name "ProxyBypass" -DefaultValue ""
+        $drives += @(Get-ProfileProperty -ProfileData $profile -Name "MappedDrives" -DefaultValue @())
+        Add-DiagnosticsValue -List $lists.ProfileNames -Value ([string](Get-ProfileProperty -ProfileData $profile -Name "Name" -DefaultValue ""))
+        Add-DiagnosticsValue -List $lists.SSIDs -Value ([string](Get-ProfileProperty -ProfileData $profile -Name "MatchSSID" -DefaultValue ""))
+        Add-DiagnosticsValue -List $lists.GatewayMacs -Value ([string](Get-ProfileProperty -ProfileData $profile -Name "MatchGatewayMac" -DefaultValue ""))
+    }
+    if ($Snapshot -and $Snapshot.Environment) {
+        $proxyTexts += $Snapshot.Environment.Proxy.Server
+        $proxyTexts += $Snapshot.Environment.Proxy.Bypass
+        $drives += @($Snapshot.Environment.MappedDrives)
+    }
+
+    foreach ($proxyText in $proxyTexts) {
+        foreach ($token in @(Get-DiagnosticsProxyTokens -ProxyServer ([string]$proxyText))) {
+            Add-DiagnosticsValue -List $lists.ProxyServers -Value $token
         }
-        if ($profile.PSObject.Properties["MatchSSID"]) {
-            Add-DiagnosticsValue -List $ssids -Value ([string]$profile.MatchSSID)
+    }
+    foreach ($drive in @($drives | Where-Object { $_ })) {
+        $remotePath = [string](Get-ProfileProperty -ProfileData $drive -Name "RemotePath" -DefaultValue "")
+        Add-DiagnosticsValue -List $lists.SharePaths -Value $remotePath
+        Add-DiagnosticsValue -List $lists.HostNames -Value ($remotePath.TrimStart("\") -split "\\")[0]
+    }
+    foreach ($item in @($Adapter | Where-Object { $_ })) {
+        foreach ($propertyName in "Name", "InterfaceAlias", "InterfaceDescription") {
+            Add-DiagnosticsValue -List $lists.AdapterNames -Value ([string](Get-ProfileProperty -ProfileData $item -Name $propertyName -DefaultValue ""))
         }
-        if ($profile.PSObject.Properties["MatchGatewayMac"]) {
-            Add-DiagnosticsValue -List $gatewayMacs -Value ([string]$profile.MatchGatewayMac)
+        Add-DiagnosticsValue -List $lists.GatewayMacs -Value ([string](Get-ProfileProperty -ProfileData $item -Name "MacAddress" -DefaultValue ""))
+    }
+    foreach ($path in $ConfigPath, $ProfilesPath, $LogsPath, $DestinationPath) {
+        Add-DiagnosticsValue -List $lists.LocalPaths -Value $path
+    }
+
+    # Longest first, so a value that contains another one is replaced whole.
+    $sorted = [ordered]@{}
+    foreach ($name in $lists.Keys) {
+        $sorted[$name] = @($lists[$name] | Sort-Object Length -Descending)
+    }
+    $sorted.Rules = @(Get-DiagnosticsRedactionRules -Values ([pscustomobject]$sorted))
+    return [pscustomobject]$sorted
+}
+
+function Get-DiagnosticsRedactionRules {
+    param($Values)
+
+    $rules = New-Object System.Collections.Generic.List[object]
+    $addRule = {
+        param($Category, $Pattern, $Replacement)
+        $rules.Add([pscustomobject]@{ Category = $Category; Pattern = $Pattern; Replacement = $Replacement })
+    }
+    $addValues = {
+        param($Category, $Known, $Replacement, $MinimumLength = 1)
+        foreach ($value in @($Known | Where-Object { $_ -and $_.Length -ge $MinimumLength })) {
+            & $addRule $Category "(?<![\p{L}\p{N}])$([regex]::Escape($value))(?![\p{L}\p{N}])" $Replacement
         }
     }
 
-    if ($Adapter) {
-        foreach ($propertyName in @("Name", "InterfaceAlias", "InterfaceDescription", "MacAddress")) {
-            $property = $Adapter.PSObject.Properties[$propertyName]
-            if ($property) {
-                if ($propertyName -eq "MacAddress") {
-                    Add-DiagnosticsValue -List $gatewayMacs -Value ([string]$property.Value)
-                } else {
-                    Add-DiagnosticsValue -List $adapterNames -Value ([string]$property.Value)
-                }
-            }
-        }
-    }
-
-    foreach ($path in @($ConfigPath, $ProfilesPath, $LogsPath)) {
-        Add-DiagnosticsValue -List $localPaths -Value $path
-    }
-
-    return [pscustomobject]@{
-        ProxyServers = @($proxyServers)
-        SSIDs = @($ssids)
-        GatewayMacs = @($gatewayMacs)
-        LocalPaths = @($localPaths | Sort-Object Length -Descending)
-        AdapterNames = @($adapterNames | Sort-Object Length -Descending)
-    }
+    & $addRule "WebhookUrls" 'https://(?:discord(?:app)?\.com)/api/webhooks/\d+/[A-Za-z0-9._-]+' 'https://discord.com/api/webhooks/[redacted]'
+    & $addValues "ProxyServers" $Values.ProxyServers '[redacted-proxy]'
+    & $addValues "MappedDrivePaths" $Values.SharePaths '\\[redacted-host]\[redacted-share]'
+    & $addRule "MappedDrivePaths" '\\\\[^\\\s"'']+\\[^\s"'']+' '\\[redacted-host]\[redacted-share]'
+    & $addValues "HostNames" $Values.HostNames '[redacted-host]' 3
+    & $addRule "HostNames" '(?<=\bTarget=)(?![A-Z]:\\)[^;\t\r\n]+' '[redacted-host]'
+    # Logs can name networks and profiles that no longer exist, so these go by where the name sits.
+    & $addRule "SSIDs" '(?m)(?<=\bSignature=\d*\|).+(?=\|[^|\n]*\|[^|\n]*$)' '[redacted-ssid]'
+    & $addRule "SSIDs" '(?<=\bnetwork '')[^\t\r\n]+(?='')' '[redacted-ssid]'
+    & $addRule "ProfileNames" '(?<=\b(?:Profile|Applying|Skipped)=)[^;\t\r\n]+' '[redacted-profile]'
+    & $addRule "ProfileNames" '(?<=\bprofile '')[^\t\r\n]+(?='')' '[redacted-profile]'
+    & $addRule "ProfileNames" '(?<=\bprofile ")[^"\t\r\n]+(?=")' '[redacted-profile]'
+    & $addValues "SSIDs" $Values.SSIDs '[redacted-ssid]'
+    & $addValues "GatewayMacs" $Values.GatewayMacs '[redacted-mac]'
+    & $addRule "GatewayMacs" '\b(?:[0-9a-f]{2}[:-]){5}[0-9a-f]{2}\b|(?<!hash )\b[0-9a-f]{12}\b' '[redacted-mac]'
+    & $addRule "LocalPaths" '(?<![\p{L}\p{N}])[A-Z]:\\(?!Windows\\|Program Files)(?:(?! \w+=)[^\t\r\n;:"''|<>])+' '[redacted-path]'
+    & $addValues "LocalPaths" $Values.LocalPaths '[redacted-path]'
+    & $addValues "AdapterNames" $Values.AdapterNames '[redacted-adapter]'
+    & $addValues "ProfileNames" $Values.ProfileNames '[redacted-profile]' 3
+    return $rules.ToArray()
 }
 
 function ConvertTo-DiagnosticsRedactedText {
@@ -15618,90 +15664,77 @@ function ConvertTo-DiagnosticsRedactedText {
     $result = [string]$Text
     if (-not $PrivacyMode) { return $result }
 
-    $webhookPattern = 'https://(?:discord(?:app)?\.com)/api/webhooks/\d+/[A-Za-z0-9._-]+'
-    $webhookMatches = [regex]::Matches($result, $webhookPattern, [System.Text.RegularExpressions.RegexOptions]::IgnoreCase)
-    if ($webhookMatches.Count -gt 0) {
-        Add-DiagnosticsRedactionCount -Report $Report -Category "WebhookUrls" -Count $webhookMatches.Count
-        $result = [regex]::Replace($result, $webhookPattern, 'https://discord.com/api/webhooks/[redacted]', [System.Text.RegularExpressions.RegexOptions]::IgnoreCase)
+    foreach ($rule in $Values.Rules) {
+        $count = [regex]::Matches($result, $rule.Pattern, [System.Text.RegularExpressions.RegexOptions]::IgnoreCase).Count
+        if ($count -eq 0) { continue }
+        Add-DiagnosticsRedactionCount -Report $Report -Category $rule.Category -Count $count
+        $result = [regex]::Replace($result, $rule.Pattern, $rule.Replacement, [System.Text.RegularExpressions.RegexOptions]::IgnoreCase)
     }
-
-    foreach ($value in @($Values.ProxyServers)) {
-        $pattern = [regex]::Escape([string]$value)
-        $matches = [regex]::Matches($result, $pattern, [System.Text.RegularExpressions.RegexOptions]::IgnoreCase)
-        if ($matches.Count -gt 0) {
-            Add-DiagnosticsRedactionCount -Report $Report -Category "ProxyServers" -Count $matches.Count
-            $result = [regex]::Replace($result, $pattern, '[redacted-proxy]', [System.Text.RegularExpressions.RegexOptions]::IgnoreCase)
-        }
-    }
-
-    $uncPattern = '\\\\[^\\\s"'']+\\[^\s"'']+'
-    $uncMatches = [regex]::Matches($result, $uncPattern)
-    if ($uncMatches.Count -gt 0) {
-        Add-DiagnosticsRedactionCount -Report $Report -Category "MappedDrivePaths" -Count $uncMatches.Count
-        $result = [regex]::Replace($result, $uncPattern, '\\[redacted-host]\[redacted-share]')
-    }
-
-    foreach ($value in @($Values.SSIDs)) {
-        $pattern = [regex]::Escape([string]$value)
-        $matches = [regex]::Matches($result, $pattern)
-        if ($matches.Count -gt 0) {
-            Add-DiagnosticsRedactionCount -Report $Report -Category "SSIDs" -Count $matches.Count
-            $result = [regex]::Replace($result, $pattern, '[redacted-ssid]')
-        }
-    }
-
-    foreach ($value in @($Values.GatewayMacs)) {
-        $pattern = [regex]::Escape([string]$value)
-        $matches = [regex]::Matches($result, $pattern, [System.Text.RegularExpressions.RegexOptions]::IgnoreCase)
-        if ($matches.Count -gt 0) {
-            Add-DiagnosticsRedactionCount -Report $Report -Category "GatewayMacs" -Count $matches.Count
-            $result = [regex]::Replace($result, $pattern, '[redacted-mac]', [System.Text.RegularExpressions.RegexOptions]::IgnoreCase)
-        }
-    }
-
-    $macPattern = '\b(?:[0-9a-f]{2}[:-]){5}[0-9a-f]{2}\b|\b[0-9a-f]{12}\b'
-    $macMatches = [regex]::Matches($result, $macPattern, [System.Text.RegularExpressions.RegexOptions]::IgnoreCase)
-    if ($macMatches.Count -gt 0) {
-        Add-DiagnosticsRedactionCount -Report $Report -Category "GatewayMacs" -Count $macMatches.Count
-        $result = [regex]::Replace($result, $macPattern, '[redacted-mac]', [System.Text.RegularExpressions.RegexOptions]::IgnoreCase)
-    }
-
-    foreach ($value in @($Values.LocalPaths)) {
-        $pattern = [regex]::Escape([string]$value)
-        $matches = [regex]::Matches($result, $pattern, [System.Text.RegularExpressions.RegexOptions]::IgnoreCase)
-        if ($matches.Count -gt 0) {
-            Add-DiagnosticsRedactionCount -Report $Report -Category "LocalPaths" -Count $matches.Count
-            $result = [regex]::Replace($result, $pattern, '[redacted-path]', [System.Text.RegularExpressions.RegexOptions]::IgnoreCase)
-        }
-    }
-
-    foreach ($value in @($Values.AdapterNames)) {
-        $pattern = [regex]::Escape([string]$value)
-        $matches = [regex]::Matches($result, $pattern)
-        if ($matches.Count -gt 0) {
-            Add-DiagnosticsRedactionCount -Report $Report -Category "AdapterNames" -Count $matches.Count
-            $result = [regex]::Replace($result, $pattern, '[redacted-adapter]')
-        }
-    }
-
     return $result
 }
 
-function Write-DiagnosticsRedactedTextFile {
+# Works on the values before they become JSON. Replacing text inside JSON breaks its escapes.
+function ConvertTo-DiagnosticsRedactedObject {
     param(
-        [string]$Path,
-        [AllowEmptyString()][string]$Text,
+        $InputObject,
         $Values,
         [System.Collections.IDictionary]$Report,
-        [string]$Kind,
-        [string]$ReportPath = "",
-        [bool]$PrivacyMode = $true
+        [string]$FieldName = ""
     )
 
-    $redacted = ConvertTo-DiagnosticsRedactedText -Text $Text -Values $Values -Report $Report -PrivacyMode:$PrivacyMode
-    Set-Content -LiteralPath $Path -Value $redacted -Encoding UTF8
-    $reportedPath = if ([string]::IsNullOrWhiteSpace($ReportPath)) { [System.IO.Path]::GetFileName($Path) } else { $ReportPath }
-    Add-DiagnosticsRedactionFile -Report $Report -Path $reportedPath -Kind $Kind -Redacted:$PrivacyMode
+    if ($null -eq $InputObject -or $InputObject -is [System.ValueType]) { return $InputObject }
+
+    if ($InputObject -is [string]) {
+        $category = switch -Regex ($FieldName) {
+            '^(ProxyServer|ProxyBypass|ProxyBypassList|Server|Bypass)$' { "ProxyServers" }
+            '^(MatchSSID|SSID)$' { "SSIDs" }
+            '^(MatchGatewayMac|GatewayMac|MacAddress)$' { "GatewayMacs" }
+            '^RemotePath$' { "MappedDrivePaths" }
+        }
+        if (-not $category -or [string]::IsNullOrWhiteSpace($InputObject)) {
+            return ConvertTo-DiagnosticsRedactedText -Text $InputObject -Values $Values -Report $Report
+        }
+        Add-DiagnosticsRedactionCount -Report $Report -Category $category -Count 1
+        return @{
+            ProxyServers = "[redacted-proxy]"
+            SSIDs = "[redacted-ssid]"
+            GatewayMacs = "[redacted-mac]"
+            MappedDrivePaths = "\\[redacted-host]\[redacted-share]"
+        }[$category]
+    }
+
+    if ($InputObject -is [System.Collections.IDictionary]) {
+        $copy = [ordered]@{}
+        foreach ($key in @($InputObject.Keys)) {
+            $copy[[string]$key] = ConvertTo-DiagnosticsRedactedObject -InputObject $InputObject[$key] -Values $Values -Report $Report -FieldName ([string]$key)
+        }
+        return $copy
+    }
+
+    if ($InputObject -is [System.Collections.IEnumerable]) {
+        $items = foreach ($item in $InputObject) {
+            ConvertTo-DiagnosticsRedactedObject -InputObject $item -Values $Values -Report $Report -FieldName $FieldName
+        }
+        return , @($items)
+    }
+
+    $copy = [ordered]@{}
+    foreach ($property in $InputObject.PSObject.Properties) {
+        $copy[$property.Name] = ConvertTo-DiagnosticsRedactedObject -InputObject $property.Value -Values $Values -Report $Report -FieldName $property.Name
+    }
+    return [pscustomobject]$copy
+}
+
+function ConvertTo-DiagnosticsRedactedProfile {
+    param(
+        $ProfileData,
+        $Values,
+        [System.Collections.IDictionary]$Report
+    )
+
+    $copy = ConvertTo-DiagnosticsRedactedObject -InputObject $ProfileData -Values $Values -Report $Report
+    if ($copy.PSObject.Properties["Name"]) { $copy.Name = "[redacted-profile]" }
+    return $copy
 }
 
 function New-DiagnosticsExportManifest {
@@ -15723,7 +15756,7 @@ function New-DiagnosticsExportManifest {
             [pscustomobject]@{ Name = "Profiles"; Count = @($ProfileFiles).Count; Redacted = [bool]$PrivacyMode },
             [pscustomobject]@{ Name = "redaction-report.json"; Count = 1; Redacted = $false }
         )
-        RedactionCategories = @("WebhookUrls", "ProxyServers", "MappedDrivePaths", "SSIDs", "GatewayMacs", "LocalPaths", "AdapterNames")
+        RedactionCategories = @("WebhookUrls", "ProxyServers", "MappedDrivePaths", "SSIDs", "GatewayMacs", "LocalPaths", "AdapterNames", "HostNames", "ProfileNames")
     }
 }
 
@@ -15741,58 +15774,34 @@ function Format-DiagnosticsExportPreview {
     return $sb.ToString()
 }
 
-function Export-DiagnosticsBundle {
-    $saveDialog = New-Object System.Windows.Forms.SaveFileDialog
-    $saveDialog.Filter = "Zip Files (*.zip)|*.zip"
-    $saveDialog.FileName = "NetForge_Diagnostics_$(Get-Date -Format 'yyyyMMdd_HHmmss').zip"
-    $saveDialog.Title = "Export Diagnostics"
-
-    if ($saveDialog.ShowDialog() -ne [System.Windows.Forms.DialogResult]::OK) { return }
+function Write-DiagnosticsArchive {
+    param(
+        [string]$DestinationPath,
+        [bool]$PrivacyMode
+    )
 
     $tempRoot = Join-Path $env:TEMP "NetForgeDiag-$([guid]::NewGuid().ToString('N'))"
     try {
-        Write-OperationLog -Action "Export diagnostics" -Result "Started" -Detail $saveDialog.FileName
-        New-Item -Path $tempRoot -ItemType Directory -Force | Out-Null
-
         $logsTarget = Join-Path $tempRoot "Logs"
         $profilesTarget = Join-Path $tempRoot "Profiles"
         New-Item -Path $logsTarget -ItemType Directory -Force | Out-Null
         New-Item -Path $profilesTarget -ItemType Directory -Force | Out-Null
 
-        $privacyMode = $true
-        if ($script:chkDiagnosticsPrivacyMode) {
-            $privacyMode = [bool]$script:chkDiagnosticsPrivacyMode.IsChecked
-        }
-
         $adapter = Get-SelectedAdapter
         $profiles = @(Get-Profiles)
         $logFiles = @()
-        $profileFiles = @()
         if (Test-Path -LiteralPath $script:LogsPath) {
             $logFiles = @(Get-ChildItem -LiteralPath $script:LogsPath -File -ErrorAction SilentlyContinue)
         }
+
+        # Read here instead of taken from Get-Profiles, which leaves out files it can't validate.
+        $profileFiles = @()
         if (Test-Path -LiteralPath $script:ProfilesPath) {
-            $profileFiles = @(Get-ChildItem -LiteralPath $script:ProfilesPath -Filter "*.json" -File -ErrorAction SilentlyContinue)
-        }
-
-        $redactionValues = Get-DiagnosticsRedactionValues -Profiles $profiles -Adapter $adapter -ConfigPath $script:ConfigPath -ProfilesPath $script:ProfilesPath -LogsPath $script:LogsPath
-        $redactionReport = New-DiagnosticsRedactionReport -PrivacyMode:$privacyMode
-        $manifest = New-DiagnosticsExportManifest -DestinationPath $saveDialog.FileName -PrivacyMode:$privacyMode -LogFiles $logFiles -ProfileFiles $profileFiles
-        $previewText = Format-DiagnosticsExportPreview -Manifest $manifest
-        if ($script:txtDiagOutput) {
-            $script:txtDiagOutput.Text = $previewText
-        }
-        $manifest | ConvertTo-Json -Depth 8 | Set-Content -LiteralPath (Join-Path $tempRoot "preview-manifest.json") -Encoding UTF8
-
-        foreach ($logFile in $logFiles) {
-            $targetPath = Join-Path $logsTarget $logFile.Name
-            $text = Get-Content -Raw -LiteralPath $logFile.FullName -ErrorAction SilentlyContinue
-            Write-DiagnosticsRedactedTextFile -Path $targetPath -Text $text -Values $redactionValues -Report $redactionReport -Kind "Log" -ReportPath ("Logs/{0}" -f $logFile.Name) -PrivacyMode:$privacyMode
-        }
-        foreach ($profileFile in $profileFiles) {
-            $targetPath = Join-Path $profilesTarget $profileFile.Name
-            $text = Get-Content -Raw -LiteralPath $profileFile.FullName -Encoding UTF8 -ErrorAction SilentlyContinue
-            Write-DiagnosticsRedactedTextFile -Path $targetPath -Text $text -Values $redactionValues -Report $redactionReport -Kind "Profile" -ReportPath ("Profiles/{0}" -f $profileFile.Name) -PrivacyMode:$privacyMode
+            $profileFiles = @(Get-ChildItem -LiteralPath $script:ProfilesPath -Filter "*.json" -File -ErrorAction SilentlyContinue | ForEach-Object {
+                $text = [string](Get-Content -Raw -LiteralPath $_.FullName -Encoding UTF8 -ErrorAction SilentlyContinue)
+                $parsed = try { $text | ConvertFrom-Json } catch { $null }
+                [pscustomobject]@{ FileName = $_.Name; BaseName = $_.BaseName; Text = $text; Data = $parsed }
+            })
         }
 
         $adapterSnapshot = $null
@@ -15816,27 +15825,83 @@ function Export-DiagnosticsBundle {
             RecentProfileLoadWarnings = $script:LastProfileLoadWarnings
         }
 
-        $stateJson = $state | ConvertTo-Json -Depth 10
-        Write-DiagnosticsRedactedTextFile -Path (Join-Path $tempRoot "adapter-state.json") -Text $stateJson -Values $redactionValues -Report $redactionReport -Kind "State" -ReportPath "adapter-state.json" -PrivacyMode:$privacyMode
-        $redactionReport["GeneratedAt"] = (Get-Date).ToString("o")
-        $redactionReport["Version"] = $script:AppVersion
-        $redactionReport | ConvertTo-Json -Depth 8 | Set-Content -LiteralPath (Join-Path $tempRoot "redaction-report.json") -Encoding UTF8
-
-        if (Test-Path -LiteralPath $saveDialog.FileName) {
-            Remove-Item -LiteralPath $saveDialog.FileName -Force
+        $report = New-DiagnosticsRedactionReport -PrivacyMode:$PrivacyMode
+        $values = $null
+        if ($PrivacyMode) {
+            $knownProfiles = @($profileFiles | ForEach-Object { $_.Data; [pscustomobject]@{ Name = $_.BaseName } })
+            $values = Get-DiagnosticsRedactionValues -Profiles $knownProfiles -Adapter (@($adapter) + @(Get-CachedNetAdapterList)) -Snapshot $adapterSnapshot -ConfigPath $script:ConfigPath -ProfilesPath $script:ProfilesPath -LogsPath $script:LogsPath -DestinationPath $DestinationPath
+            $state = ConvertTo-DiagnosticsRedactedObject -InputObject $state -Values $values -Report $report
+            $state.Profiles = @($profiles | ForEach-Object { ConvertTo-DiagnosticsRedactedProfile -ProfileData $_ -Values $values -Report $report })
         }
-        Compress-Archive -Path (Join-Path $tempRoot "*") -DestinationPath $saveDialog.FileName -Force
 
-        Write-OperationLog -Action "Export diagnostics" -Result "Succeeded" -Detail "Path=$($saveDialog.FileName); PrivacyMode=$privacyMode; Logs=$($logFiles.Count); Profiles=$($profileFiles.Count)"
+        $manifest = New-DiagnosticsExportManifest -DestinationPath $DestinationPath -PrivacyMode:$PrivacyMode -LogFiles $logFiles -ProfileFiles $profileFiles
+        if ($PrivacyMode) { $manifest.Destination = ConvertTo-DiagnosticsRedactedText -Text $manifest.Destination -Values $values }
+        if ($script:txtDiagOutput) {
+            $script:txtDiagOutput.Text = Format-DiagnosticsExportPreview -Manifest $manifest
+        }
+        $manifest | ConvertTo-Json -Depth 8 | Set-Content -LiteralPath (Join-Path $tempRoot "preview-manifest.json") -Encoding UTF8
+
+        foreach ($logFile in $logFiles) {
+            $text = Get-Content -Raw -LiteralPath $logFile.FullName -Encoding UTF8 -ErrorAction SilentlyContinue
+            ConvertTo-DiagnosticsRedactedText -Text $text -Values $values -Report $report -PrivacyMode:$PrivacyMode | Set-Content -LiteralPath (Join-Path $logsTarget $logFile.Name) -Encoding UTF8
+            Add-DiagnosticsRedactionFile -Report $report -Path "Logs/$($logFile.Name)" -Kind "Log" -Redacted:$PrivacyMode
+        }
+
+        $profileNumber = 0
+        foreach ($profileFile in $profileFiles) {
+            $profileNumber++
+            $fileName = $profileFile.FileName
+            $text = $profileFile.Text
+            if ($PrivacyMode) {
+                # The file name is the profile name.
+                $fileName = "profile-{0:d2}.json" -f $profileNumber
+                $content = if ($profileFile.Data) {
+                    ConvertTo-DiagnosticsRedactedProfile -ProfileData $profileFile.Data -Values $values -Report $report
+                } else {
+                    [pscustomobject]@{ Error = "This profile isn't valid JSON, so its text was left out." }
+                }
+                $text = ConvertTo-Json -InputObject $content -Depth 10
+            }
+            Set-Content -LiteralPath (Join-Path $profilesTarget $fileName) -Value $text -Encoding UTF8
+            Add-DiagnosticsRedactionFile -Report $report -Path "Profiles/$fileName" -Kind "Profile" -Redacted:$PrivacyMode
+        }
+
+        ConvertTo-Json -InputObject $state -Depth 10 | Set-Content -LiteralPath (Join-Path $tempRoot "adapter-state.json") -Encoding UTF8
+        Add-DiagnosticsRedactionFile -Report $report -Path "adapter-state.json" -Kind "State" -Redacted:$PrivacyMode
+        $report["GeneratedAt"] = (Get-Date).ToString("o")
+        $report["Version"] = $script:AppVersion
+        $report | ConvertTo-Json -Depth 8 | Set-Content -LiteralPath (Join-Path $tempRoot "redaction-report.json") -Encoding UTF8
+
+        if (Test-Path -LiteralPath $DestinationPath) {
+            Remove-Item -LiteralPath $DestinationPath -Force
+        }
+        Compress-Archive -Path (Join-Path $tempRoot "*") -DestinationPath $DestinationPath -Force
+        return [pscustomobject]@{ Logs = $logFiles.Count; Profiles = $profileFiles.Count }
+    } finally {
+        if ((Test-Path -LiteralPath $tempRoot) -and $tempRoot.StartsWith($env:TEMP, [System.StringComparison]::OrdinalIgnoreCase)) {
+            Remove-Item -LiteralPath $tempRoot -Recurse -Force -ErrorAction SilentlyContinue
+        }
+    }
+}
+
+function Export-DiagnosticsBundle {
+    $saveDialog = New-Object System.Windows.Forms.SaveFileDialog
+    $saveDialog.Filter = "Zip Files (*.zip)|*.zip"
+    $saveDialog.FileName = "NetForge_Diagnostics_$(Get-Date -Format 'yyyyMMdd_HHmmss').zip"
+    $saveDialog.Title = "Export Diagnostics"
+
+    if ($saveDialog.ShowDialog() -ne [System.Windows.Forms.DialogResult]::OK) { return }
+
+    $privacyMode = [bool]$script:chkDiagnosticsPrivacyMode.IsChecked
+    try {
+        Write-OperationLog -Action "Export diagnostics" -Result "Started" -Detail $saveDialog.FileName
+        $written = Write-DiagnosticsArchive -DestinationPath $saveDialog.FileName -PrivacyMode:$privacyMode
+        Write-OperationLog -Action "Export diagnostics" -Result "Succeeded" -Detail "Path=$($saveDialog.FileName); PrivacyMode=$privacyMode; Logs=$($written.Logs); Profiles=$($written.Profiles)"
         Update-Status "Diagnostics exported to $($saveDialog.FileName)" -Type Success
     } catch {
         Write-OperationLog -Action "Export diagnostics" -Result "Failed" -Detail $_.Exception.Message
         Update-Status "Diagnostics export failed: $($_.Exception.Message)" -Type Error
         Show-MessageBox -Message "Diagnostics export failed:`n$($_.Exception.Message)" -Title "Export Failed" -Icon Error
-    } finally {
-        if ((Test-Path -LiteralPath $tempRoot) -and $tempRoot.StartsWith($env:TEMP, [System.StringComparison]::OrdinalIgnoreCase)) {
-            Remove-Item -LiteralPath $tempRoot -Recurse -Force -ErrorAction SilentlyContinue
-        }
     }
 }
 

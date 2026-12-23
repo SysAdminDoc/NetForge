@@ -14,13 +14,6 @@ From the 2026-12-23 research pass. Findings, labels and sources are in RESEARCH.
 
 ### P1
 
-- [ ] P1 — Redact the diagnostics export before it becomes JSON
-  Why: The export can be invalid JSON, and it leaks the proxy bypass list.
-  Evidence: Ran `ConvertTo-DiagnosticsRedactedText` (15644) on sample data. The parser reported "Unrecognized escape sequence" and `ProxyBypass` came through unchanged.
-  Touches: `ConvertTo-DiagnosticsRedactedText`, the diagnostics export caller, the auto-apply log lines built from `Get-NetworkSignatureKey` (12082). Redact fields on the object first and use text patterns only for log text.
-  Acceptance: Every JSON file in an export parses with `ConvertFrom-Json`. A seeded proxy bypass host, share path, SSID, gateway MAC and profile name are absent from every file in the archive.
-  Complexity: M
-
 - [ ] P1 — Apply static addresses without losing the others, and roll back on a duplicate
   Why: Applying a static address deletes every other IPv4 address on the adapter without warning, and an address conflict goes unreported.
   Evidence: `Invoke-AdapterIPTarget` (4224) removes before it adds. Windows reports `Duplicate` through `AddressState` (https://learn.microsoft.com/en-us/powershell/module/nettcpip/get-netipaddress?view=windowsserver2025-ps). A duplicate cost one plant hours of downtime (https://old.reddit.com/r/PLC/comments/1u4fnv1/). Octet checks before applying (https://github.com/octet-app/octet).
