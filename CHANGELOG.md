@@ -30,6 +30,7 @@ All notable changes to NetForge will be documented in this file.
 - Applying hosts groups leaves the rest of your hosts file byte for byte as it was, accented characters and line endings included, and saves it in one step so a crash can't leave half a file.
 - The DoH health check uses HTTP/2, so working Quad9 and Hurricane Electric servers no longer show as failed. It also shows which HTTP version was used and checks the DNS answer itself.
 - Full Network Reset saves your firewall rules to a dated backup file first, and stops if it can't. The new Restore Firewall Backup button brings them back.
+- The adapter list updates by itself when you plug in or remove a network adapter, or when one connects or disconnects. Your selection and anything you've typed stay put. Refresh Adapters keeps your selection too.
 
 ## [v1.58.1] - 2026-09-28
 

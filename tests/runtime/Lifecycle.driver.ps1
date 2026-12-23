@@ -54,6 +54,42 @@ Register-NetworkChangeAutoApply
 $subscribers = @(Get-EventSubscriber | Where-Object { $_.SourceIdentifier -like 'NetForge.Network*Changed' })
 Add-TestResult -Name 'Resubscribe' -Data @{ Subscribed = [bool]$script:NetworkChangeSubscribed; Subscribers = $subscribers.Count }
 
+# A USB adapter is plugged in and pulled out while an address for another adapter is half typed.
+# Windows announces the new one a second before it lists it.
+function Get-ListedAdapter {
+    param([string]$Name, [string]$Status = 'Up')
+    return [pscustomobject]@{ Name = $Name; InterfaceGuid = "{$Name}"; Status = $Status; InterfaceDescription = "$Name card"; Virtual = $false; ifIndex = 999999; MacAddress = '00-00-5E-00-53-01'; MediaType = '802.3'; PhysicalMediaType = '802.3' }
+}
+function Get-ShownAdapters { return @($script:lstAdapters.Items | ForEach-Object { "$($_.Tag.Name) $($_.Tag.Status)" }) -join ', ' }
+function Get-NetAdapter { $script:AdapterReads++; return $script:PluggedIn }
+function Invoke-AutoApplyProfile { param($Trigger) $script:AutoApplyTriggers += "$Trigger " }
+$script:AutoApplyTriggers = ''
+$script:PluggedIn = @((Get-ListedAdapter 'Office'), (Get-ListedAdapter 'Spare'))
+Refresh-AdapterList
+$script:lstAdapters.SelectedIndex = 0
+$script:txtIPAddress.Text = '10.20.30.4'
+
+[void](New-Event -SourceIdentifier 'NetForge.NetworkAdapterArrival')
+[void](Wait-AppCondition -TimeoutSeconds 1 -Condition { $false })
+$script:AdapterReads = 0
+$script:PluggedIn = @((Get-ListedAdapter 'Office' 'Disconnected'), (Get-ListedAdapter 'Spare'), (Get-ListedAdapter 'USB'))
+$appeared = Wait-AppCondition -TimeoutSeconds 5 -Condition { $script:lstAdapters.Items.Count -eq 3 }
+Add-TestResult -Name 'AdapterAdded' -Data @{
+    Appeared = $appeared
+    Reads = $script:AdapterReads
+    Shown = Get-ShownAdapters
+    Selected = (Get-SelectedAdapter).Name
+    Address = $script:txtIPAddress.Text
+    Status = $script:txtStatus.Text
+    StatusBar = $script:txtStatusBar.Text
+    AutoApply = $script:AutoApplyTriggers
+}
+
+$script:PluggedIn = @((Get-ListedAdapter 'Spare'), (Get-ListedAdapter 'USB'))
+[void](New-Event -SourceIdentifier 'NetForge.NetworkAdapterRemoval')
+$disappeared = Wait-AppCondition -TimeoutSeconds 5 -Condition { $script:lstAdapters.Items.Count -eq 2 }
+Add-TestResult -Name 'AdapterRemoved' -Data @{ Disappeared = $disappeared; Shown = Get-ShownAdapters; Selected = [string](Get-SelectedAdapter).Name; Address = $script:txtIPAddress.Text }
+
 function Invoke-AutoApplyProfile { param($Trigger) $script:WlanCacheSeen = $script:CachedWlanInterfaceOutput }
 $script:NetworkChangeTimer.Stop()
 $script:WlanCacheSeen = 'not called'

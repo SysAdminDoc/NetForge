@@ -49,13 +49,6 @@ From the 2026-12-23 research pass. Findings, labels and sources are in RESEARCH.
   Acceptance: With the cable unplugged, going from static to DHCP leaves `Dhcp` as `Enabled` and no manual address, both right away and after the cable is plugged back in. If not, the status bar says which setting is left.
   Complexity: S
 
-- [ ] P1 — Refresh the adapter list when an adapter is added or removed
-  Why: Technicians plug in USB network adapters all day, and the list stays stale until Refresh is clicked.
-  Evidence: The network change handler (12350-12357) clears the cache but never calls `Refresh-AdapterList` (5235). https://github.com/KurtisLiggett/Simple-IP-Config/issues/206
-  Touches: `Register-NetworkChangeAutoApply`, `Refresh-AdapterList`.
-  Acceptance: A USB adapter shows up within 3 seconds of being plugged in and disappears when removed. The current selection and any unsaved edits stay as they were.
-  Complexity: S
-
 - [ ] P1 — Publish a release once the P0 items are in
   Why: The public download is v1.51.0, whose ping tools don't work, and seven minor versions have never shipped.
   Evidence: https://github.com/SysAdminDoc/NetForge/releases

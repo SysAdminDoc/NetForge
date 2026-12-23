@@ -171,6 +171,26 @@ Describe 'Late results, worker errors and closing' {
         $script:Run.Report.Resubscribe.Subscribers | Should -Be 2
     }
 
+    It 'lists a new adapter and keeps the selection, typed values and status text' {
+        $seen = $script:Run.Report.AdapterAdded
+        $seen.Appeared | Should -BeTrue
+        $seen.Reads | Should -Be 1
+        $seen.Shown | Should -Be 'Office Disconnected, Spare Up, USB Up'
+        $seen.Selected | Should -Be 'Office'
+        $seen.Address | Should -Be '10.20.30.4'
+        $seen.Status | Should -Be 'Disconnected'
+        $seen.StatusBar | Should -Not -Match '^Found'
+        $seen.AutoApply | Should -BeNullOrEmpty
+    }
+
+    It 'selects no other adapter when the selected one is unplugged' {
+        $seen = $script:Run.Report.AdapterRemoved
+        $seen.Disappeared | Should -BeTrue
+        $seen.Shown | Should -Be 'Spare Up, USB Up'
+        $seen.Selected | Should -BeNullOrEmpty
+        $seen.Address | Should -BeNullOrEmpty
+    }
+
     It 'forgets the last Wi-Fi network before it checks auto-apply rules' {
         $script:Run.Report.WlanCache.Seen | Should -BeNullOrEmpty
     }
@@ -183,7 +203,8 @@ Describe 'Late results, worker errors and closing' {
     It 'leaves no process behind when the window closes during a stalled speed test and public IP lookup' {
         $script:Run.Report.Closing.SpeedTestConnected | Should -BeTrue
         $script:Run.Report.Closing.LookupConnected | Should -BeTrue
-        ($script:Run.EndedAt - [long]$script:Run.Report.Closing.ClosedAt) / 1e7 | Should -BeLessThan 8
+        # An empty PowerShell process needs up to 12 seconds to end on a busy PC. The stalled one took over 100.
+        ($script:Run.EndedAt - [long]$script:Run.Report.Closing.ClosedAt) / 1e7 | Should -BeLessThan 30
     }
 }
 

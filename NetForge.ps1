@@ -172,6 +172,9 @@ $script:AutoProfileTimer = $null
 $script:ScheduleProfileTimer = $null
 $script:NetworkChangeTimer = $null
 $script:NetworkChangeSubscribed = $false
+$script:AdapterListSignature = ""
+$script:AdapterListLoading = $false
+$script:AdapterListCheckUntil = [datetime]::MinValue
 $script:CachedAdapterList = $null
 $script:CachedAdapterListTimestamp = [datetime]::MinValue
 $script:TrayIcon = $null
@@ -5368,12 +5371,62 @@ function Get-NetworkAdapters {
     }
 }
 
-function Refresh-AdapterList {
-    Clear-CachedNetAdapterList
-    $script:lstAdapters.Items.Clear()
-    $adapters = Get-NetworkAdapters
+function Get-AdapterListSignature {
+    param([object[]]$Adapters)
+    return @($Adapters | ForEach-Object { "$($_.InterfaceGuid)|$($_.Name)|$($_.Status)" }) -join "`n"
+}
 
-    foreach ($adapter in $adapters) {
+function Update-AdapterListOnChange {
+    try {
+        $script:CachedAdapterList = @(Get-NetAdapter -ErrorAction Stop | Sort-Object Name)
+        $script:CachedAdapterListTimestamp = Get-Date
+    } catch {
+        # A failed read says nothing about which adapters are there, so the list stays.
+        return
+    }
+
+    if ((Get-AdapterListSignature -Adapters @(Get-NetworkAdapters)) -ne $script:AdapterListSignature) {
+        Refresh-AdapterList -KeepEdits
+        Refresh-AppRoutingInterfaceList
+    }
+}
+
+function Refresh-AdapterList {
+    param([switch]$KeepEdits)
+
+    $selectedGuid = [string](Get-SelectedAdapter).InterfaceGuid
+    if (-not $KeepEdits) { Clear-CachedNetAdapterList }
+    $adapters = @(Get-NetworkAdapters)
+    $script:AdapterListSignature = Get-AdapterListSignature -Adapters $adapters
+
+    $script:AdapterListLoading = $true
+    try {
+        Add-AdapterListItems -Adapters $adapters
+        if ($selectedGuid) {
+            $script:lstAdapters.SelectedItem = $script:lstAdapters.Items | Where-Object { $_.Tag -and [string]$_.Tag.InterfaceGuid -eq $selectedGuid } | Select-Object -First 1
+        }
+    } finally {
+        $script:AdapterListLoading = $false
+    }
+
+    $selectedAdapter = Get-SelectedAdapter
+    if ($KeepEdits -and $selectedAdapter) {
+        Show-AdapterStatus -Adapter $selectedAdapter
+    } elseif ($selectedGuid) {
+        Update-SelectedAdapterPanels
+    }
+
+    if (-not $KeepEdits) { Update-Status "Found $($adapters.Count) network adapter(s)" }
+    if ($script:CompactModeEnabled) {
+        Apply-CompactMode -Enabled $true
+    }
+}
+
+function Add-AdapterListItems {
+    param([object[]]$Adapters)
+
+    $script:lstAdapters.Items.Clear()
+    foreach ($adapter in $Adapters) {
         $status = if ($adapter.Status -eq "Up") { "[OK]" } else { "[--]" }
         $statusBrush = if ($adapter.Status -eq "Up") { $window.Resources["AccentGreenBrush"] } else { $window.Resources["TextMutedBrush"] }
 
@@ -5414,7 +5467,7 @@ function Refresh-AdapterList {
         $script:lstAdapters.Items.Add($item) | Out-Null
     }
 
-    if ($adapters.Count -eq 0) {
+    if ($Adapters.Count -eq 0) {
         $emptyItem = New-Object System.Windows.Controls.TextBlock
         $emptyItem.Text = "No network adapters found. Check Advanced to show hidden adapters."
         $emptyItem.FontSize = 12
@@ -5422,11 +5475,6 @@ function Refresh-AdapterList {
         $emptyItem.Margin = "8,12"
         $emptyItem.TextWrapping = "Wrap"
         $script:lstAdapters.Items.Add($emptyItem) | Out-Null
-    }
-
-    Update-Status "Found $($adapters.Count) network adapter(s)"
-    if ($script:CompactModeEnabled) {
-        Apply-CompactMode -Enabled $true
     }
 }
 
@@ -5508,6 +5556,23 @@ function Test-AdapterDhcpEnabled {
     return $Snapshot.CimConfig.DHCPEnabled -eq $true
 }
 
+function Show-AdapterStatus {
+    param($Adapter)
+
+    $script:txtStatus.Text = $Adapter.Status
+    if ($Adapter.Status -eq "Up") {
+        $script:statusIndicator.Fill = $window.Resources["AccentGreenBrush"]
+    } else {
+        $script:statusIndicator.Fill = $window.Resources["AccentRedBrush"]
+    }
+}
+
+function Update-SelectedAdapterPanels {
+    Update-AdapterDisplay
+    Refresh-StaticRouteList
+    Refresh-AppRoutingInterfaceList
+}
+
 function Update-AdapterDisplay {
     $adapter = Get-SelectedAdapter
     if ($null -eq $adapter) {
@@ -5529,14 +5594,8 @@ function Update-AdapterDisplay {
 
     $script:txtAdapterName.Text = $adapter.Name
     $script:txtMAC.Text = $adapter.MacAddress
-    $script:txtStatus.Text = $adapter.Status
+    Show-AdapterStatus -Adapter $adapter
     $snapshot = Get-AdapterDisplaySnapshot -Adapter $adapter
-
-    if ($adapter.Status -eq "Up") {
-        $script:statusIndicator.Fill = $window.Resources["AccentGreenBrush"]
-    } else {
-        $script:statusIndicator.Fill = $window.Resources["AccentRedBrush"]
-    }
 
     # Get IP configuration
     try {
@@ -12465,25 +12524,31 @@ function Invoke-RefreshAutoApplyInspector {
 }
 
 function Invoke-PendingNetworkChange {
-    $pending = @(Get-Event | Where-Object { $_.SourceIdentifier -like "NetForge.Network*Changed" })
-    if ($pending.Count -eq 0) { return }
-    $pending | Remove-Event
+    $pending = @(Get-Event | Where-Object { $_.SourceIdentifier -like "NetForge.Network*" })
+    if ($pending.Count -gt 0) {
+        $pending | Remove-Event
+        # Windows can list an adapter a moment after announcing it, so the next few ticks look again.
+        $script:AdapterListCheckUntil = (Get-Date).AddSeconds(5)
+    }
+    if ((Get-Date) -lt $script:AdapterListCheckUntil) { Update-AdapterListOnChange }
+
+    $changes = @($pending | Where-Object { $_.SourceIdentifier -like "*Changed" })
+    if ($changes.Count -eq 0) { return }
 
     $trigger = "NetworkAddressChanged"
-    $availability = @($pending | Where-Object { $_.SourceIdentifier -eq "NetForge.NetworkAvailabilityChanged" }) | Select-Object -Last 1
+    $availability = @($changes | Where-Object { $_.SourceIdentifier -eq "NetForge.NetworkAvailabilityChanged" }) | Select-Object -Last 1
     if ($availability) {
         $trigger = "NetworkAvailabilityChanged:$($availability.SourceEventArgs.IsAvailable)"
     }
 
-    Clear-CachedNetAdapterList
     $script:CachedWlanInterfaceOutput = $null
     Invoke-AutoApplyProfile -Trigger $trigger
     [void](Invoke-AppRoutingPolicyRepair -Trigger $trigger)
 }
 
 function Remove-NetworkChangeSubscription {
-    Get-EventSubscriber | Where-Object { $_.SourceIdentifier -like "NetForge.Network*Changed" } | Unregister-Event
-    Get-Event | Where-Object { $_.SourceIdentifier -like "NetForge.Network*Changed" } | Remove-Event
+    Get-EventSubscriber | Where-Object { $_.SourceIdentifier -like "NetForge.Network*" } | Unregister-Event
+    Get-Event | Where-Object { $_.SourceIdentifier -like "NetForge.Network*" } | Remove-Event
 }
 
 function Register-NetworkChangeAutoApply {
@@ -12496,6 +12561,14 @@ function Register-NetworkChangeAutoApply {
         # and the exception ends the process. Queue them instead and read the queue on the UI thread.
         foreach ($eventName in "NetworkAddressChanged", "NetworkAvailabilityChanged") {
             Register-ObjectEvent -InputObject ([System.Net.NetworkInformation.NetworkChange]) -EventName $eventName -SourceIdentifier "NetForge.$eventName" -ErrorAction Stop | Out-Null
+        }
+        # An adapter without a cable has no address to change, so ask Windows about the adapters too.
+        try {
+            foreach ($eventName in "Arrival", "Removal") {
+                Register-CimIndicationEvent -Namespace "root/wmi" -ClassName "MSNdis_NotifyAdapter$eventName" -SourceIdentifier "NetForge.NetworkAdapter$eventName" -ErrorAction Stop | Out-Null
+            }
+        } catch {
+            Write-OperationLog -Action "Adapter list events" -Result "Failed" -Detail $_.Exception.Message
         }
         $script:NetworkChangeTimer = New-Object System.Windows.Threading.DispatcherTimer
         $script:NetworkChangeTimer.Interval = [TimeSpan]::FromSeconds(1)
@@ -16204,9 +16277,7 @@ $chkCompactMode.Add_Unchecked({
 })
 
 $lstAdapters.Add_SelectionChanged({
-    Update-AdapterDisplay
-    Refresh-StaticRouteList
-    Refresh-AppRoutingInterfaceList
+    if (-not $script:AdapterListLoading) { Update-SelectedAdapterPanels }
 })
 
 $chkAdvancedAdapters.Add_Checked({
