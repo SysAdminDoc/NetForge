@@ -338,6 +338,25 @@ Describe 'Profile validation' {
         $result.Profile.MatchSSID | Should -Be 'Guest'
     }
 
+    It 'keeps an accented profile name in <Case>' -ForEach @(
+        @{ Case = 'a file with no byte order mark'; Bom = $false }
+        @{ Case = 'a file with a byte order mark'; Bom = $true }
+    ) {
+        $name = "Caf$([char]0xE9) $([char]0xD1)and$([char]0xFA)"
+        $jsonPath = Join-Path $TestDrive 'accents.json'
+        $xmlPath = Join-Path $TestDrive 'accents.xml'
+        $encoding = New-Object System.Text.UTF8Encoding($Bom)
+        $export = @{ Profiles = @([pscustomobject]@{ Name = $name; UseDHCP = $true; UseDHCPForDNS = $true }) } | ConvertTo-Json -Depth 5
+        [System.IO.File]::WriteAllText($jsonPath, $export, $encoding)
+        [System.IO.File]::WriteAllText($xmlPath, "<WLANProfile><name>$name</name><SSIDConfig><SSID><name>$name</name></SSID></SSIDConfig></WLANProfile>", $encoding)
+
+        $fromJson = Get-ProfileValidationResult -ProfileData (Get-ProfileImportRecords -Path $jsonPath).Profiles[0]
+        $fromXml = Get-ProfileValidationResult -ProfileData (Get-ProfileImportRecords -Path $xmlPath).Profiles[0]
+
+        $fromJson.Profile.Name | Should -BeExactly $name
+        $fromXml.Profile.MatchSSID | Should -BeExactly $name
+    }
+
     It 'rejects XML files that are not WLAN profile exports' {
         [xml]$badXml = '<notAProfile />'
 
@@ -2116,6 +2135,7 @@ Describe 'Profile storage migration' {
             'Test-SettingsSchema',
             'Backup-SettingsFile',
             'Get-AppSettings',
+            'Test-ProtectedAppSettingName',
             'Save-AppSetting',
             'Test-ProfileStorePath',
             'Get-ProfileStoreMigrationPlan',

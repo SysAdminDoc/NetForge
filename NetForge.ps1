@@ -573,7 +573,7 @@ function Get-AppSettingSecretValue {
 
 if (Test-Path -LiteralPath $script:SettingsFile) {
     try {
-        $settings = Get-Content -Raw -LiteralPath $script:SettingsFile | ConvertFrom-Json
+        $settings = Get-Content -Raw -LiteralPath $script:SettingsFile -Encoding UTF8 | ConvertFrom-Json
         if ($settings.ProfileStorePath) {
             $candidatePath = [Environment]::ExpandEnvironmentVariables(([string]$settings.ProfileStorePath).Trim())
             if ([System.IO.Path]::IsPathRooted($candidatePath)) {
@@ -958,7 +958,7 @@ function Read-StringResourceFile {
     }
 
     try {
-        $resourceDocument = Get-Content -Raw -LiteralPath $Path | ConvertFrom-Json
+        $resourceDocument = Get-Content -Raw -LiteralPath $Path -Encoding UTF8 | ConvertFrom-Json
         return ConvertFrom-StringResourceDocument -ResourceDocument $resourceDocument -Path $Path
     } catch {
         return [pscustomobject]@{
@@ -8021,7 +8021,7 @@ function Import-DnsPresetCatalog {
     }
 
     try {
-        $catalog = Get-Content -Raw -LiteralPath $CatalogPath | ConvertFrom-Json
+        $catalog = Get-Content -Raw -LiteralPath $CatalogPath -Encoding UTF8 | ConvertFrom-Json
         $conversion = ConvertFrom-DnsProviderCatalog -Catalog $catalog
         if (-not $conversion.IsValid) {
             $script:DnsCatalogStatus = "$($conversion.Message) Using embedded DNS preset defaults."
@@ -9807,7 +9807,7 @@ function Get-ProfileImportRecords {
     $extension = [System.IO.Path]::GetExtension($Path).ToLowerInvariant()
     if ($extension -eq ".xml") {
         try {
-            [xml]$wlanXml = Get-Content -LiteralPath $Path -Raw
+            [xml]$wlanXml = Get-Content -LiteralPath $Path -Raw -Encoding UTF8
         } catch {
             throw "Could not read WLAN profile XML: $($_.Exception.Message)"
         }
@@ -9819,7 +9819,7 @@ function Get-ProfileImportRecords {
         }
     }
 
-    $import = Get-Content -LiteralPath $Path -Raw | ConvertFrom-Json
+    $import = Get-Content -LiteralPath $Path -Raw -Encoding UTF8 | ConvertFrom-Json
     $incomingProfiles = @()
 
     if ($import.Profiles) {
@@ -10678,7 +10678,7 @@ function Get-AppSettings {
     if (-not (Test-Path -LiteralPath $script:SettingsFile)) { return $settings }
 
     try {
-        $rawJson = Get-Content -Raw -LiteralPath $script:SettingsFile
+        $rawJson = Get-Content -Raw -LiteralPath $script:SettingsFile -Encoding UTF8
         if ([string]::IsNullOrWhiteSpace($rawJson)) { return $settings }
 
         $json = $rawJson | ConvertFrom-Json
@@ -11357,7 +11357,7 @@ function Get-ProfileStoreHealth {
         $profileCount = $profileFiles.Count
         foreach ($file in $profileFiles) {
             try {
-                $content = Get-Content -Raw -LiteralPath $file.FullName | ConvertFrom-Json
+                $content = Get-Content -Raw -LiteralPath $file.FullName -Encoding UTF8 | ConvertFrom-Json
                 $validation = Get-ProfileValidationResult -ProfileData $content
                 if (-not $validation.IsValid) { $invalidCount++ }
             } catch {
@@ -11427,7 +11427,7 @@ function Get-ProfileStoreMigrationPlan {
 
     foreach ($file in @(Get-ChildItem -Path $source -Filter "*.json" -ErrorAction SilentlyContinue)) {
         try {
-            $content = Get-Content -Raw -LiteralPath $file.FullName | ConvertFrom-Json
+            $content = Get-Content -Raw -LiteralPath $file.FullName -Encoding UTF8 | ConvertFrom-Json
             $validation = Get-ProfileValidationResult -ProfileData $content
             if (-not $validation.IsValid) {
                 $invalid += "$($file.Name): $($validation.Message)"
@@ -15765,7 +15765,7 @@ function Export-DiagnosticsBundle {
         }
         foreach ($profileFile in $profileFiles) {
             $targetPath = Join-Path $profilesTarget $profileFile.Name
-            $text = Get-Content -Raw -LiteralPath $profileFile.FullName -ErrorAction SilentlyContinue
+            $text = Get-Content -Raw -LiteralPath $profileFile.FullName -Encoding UTF8 -ErrorAction SilentlyContinue
             Write-DiagnosticsRedactedTextFile -Path $targetPath -Text $text -Values $redactionValues -Report $redactionReport -Kind "Profile" -ReportPath ("Profiles/{0}" -f $profileFile.Name) -PrivacyMode:$privacyMode
         }
 

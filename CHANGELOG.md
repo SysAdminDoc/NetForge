@@ -18,6 +18,7 @@ All notable changes to NetForge will be documented in this file.
 - Added: A warning in the profile editor when a saved profile uses one of those addresses.
 - Fixed: UncensoredDNS and LibreDNS only offer encrypted DNS, so their presets now fill in the DoH and DoT details and can't be applied until DoH is registered without a plain DNS fallback.
 - Fixed: The DNS catalog loads from a copy downloaded from GitHub. Its hash only matched files with Windows line endings, so downloads quietly used the older built-in presets.
+- Fixed garbled accents in Spanish text and in profile names. Profile, settings, language and Wi-Fi profile files saved as plain UTF-8 now read correctly on Windows PowerShell 5.1, with or without a byte order mark.
 
 ## [v1.58.1] - 2026-09-28
 

@@ -14,13 +14,6 @@ From the 2026-12-23 research pass. Findings, labels and sources are in RESEARCH.
 
 ### P1
 
-- [ ] P1 — Read UTF-8 files as UTF-8
-  Why: Windows PowerShell 5.1 reads files without a BOM as ANSI, so Spanish text and accented profile names are garbled.
-  Evidence: https://learn.microsoft.com/en-us/powershell/module/microsoft.powershell.core/about/about_character_encoding?view=powershell-5.1; the existing Spanish locale test fails on 5.1.
-  Touches: `Read-StringResourceFile` (976), `Get-ProfileImportRecords` (9796), and any other `Get-Content -Raw` on JSON.
-  Acceptance: The Spanish locale test passes on Windows PowerShell 5.1, and a profile named "Café Ñandú" survives export and import unchanged.
-  Complexity: S
-
 - [ ] P1 — Redact the diagnostics export before it becomes JSON
   Why: The export can be invalid JSON, and it leaks the proxy bypass list.
   Evidence: Ran `ConvertTo-DiagnosticsRedactedText` (15644) on sample data. The parser reported "Unrecognized escape sequence" and `ProxyBypass` came through unchanged.
