@@ -146,6 +146,8 @@ $filesBefore = @(Get-ChildItem -LiteralPath $script:ProfilesPath -Filter '*.json
 Invoke-ButtonClick $script:btnCancelImport
 $filesCancelled = @(Get-ChildItem -LiteralPath $script:ProfilesPath -Filter '*.json').Name
 Show-ProfileImportPreview -Path $importPath
+# A profile file that breaks while the preview is open.
+[System.IO.File]::WriteAllText((Join-Path $script:ProfilesPath 'Zz_broken.json'), 'not json')
 Invoke-ButtonClick $script:btnConfirmImport
 Add-TestResult -Name 'ExportImport' -Data @{
     Full = [System.IO.File]::ReadAllText($fullPath)
@@ -157,4 +159,14 @@ Add-TestResult -Name 'ExportImport' -Data @{
     FilesCancelled = $filesCancelled -join ', '
     FilesAfter = @(Get-ChildItem -LiteralPath $script:ProfilesPath -Filter '*.json').Name -join ', '
     Status = $script:txtStatusBar.Text
+    Diagnostics = $script:txtDiagOutput.Text
 }
+
+# Nothing new in the same file, under a name that gives a network away.
+$wifiExport = Join-Path $exchangePath 'Wi-Fi-BobsHouse.json'
+Copy-Item -LiteralPath $sharePath -Destination $wifiExport
+Set-DiagOutput 'a later result'
+Refresh-ProfileList
+$afterRefresh = $script:txtDiagOutput.Text
+Show-ProfileImportPreview -Path $wifiExport
+Add-TestResult -Name 'NothingNew' -Data @{ Status = $script:txtStatusBar.Text; AfterRefresh = $afterRefresh }

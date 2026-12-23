@@ -47,6 +47,15 @@ Add-TestResult -Name 'LateTools' -Data @{
     AfterStop = $script:txtDiagOutput.Text
 }
 
+# A trace that is stopped while a ping is still running.
+Invoke-ButtonClick $script:btnMtrTrace
+[void](Wait-AppCondition -TimeoutSeconds 20 -Condition { $script:MtrOutput -match 'Cycle: 1' })
+Invoke-ButtonClick $script:btnPing
+Invoke-ButtonClick $script:btnMtrTrace
+$tableShown = $script:txtDiagOutput.Text -match 'Cycle: \d'
+[void](Wait-AppCondition -TimeoutSeconds 20 -Condition { $script:txtDiagOutput.Text -match 'TTL=' })
+Add-TestResult -Name 'StoppedTrace' -Data @{ TableShown = $tableShown; AfterPing = $script:txtDiagOutput.Text }
+
 # A DNS health test that finishes after another tool has shown something, and a file import after both.
 Set-DiagOutput 'Testing'
 $healthRun = $script:DiagOutputRun
@@ -90,6 +99,8 @@ $afterSelecting = $script:txtDiagOutput.Text
 Invoke-ButtonClick $script:btnRefreshStaticRoutes
 Add-TestResult -Name 'Routes' -Data @{ AfterSelecting = $afterSelecting; AfterRefresh = $script:txtDiagOutput.Text }
 $script:txtIPAddress.Text = '10.20.30.4'
+Refresh-AppRoutingInterfaceList
+$script:cmbAppRoutingInterface.SelectedIndex = 0
 
 [void](New-Event -SourceIdentifier 'NetForge.NetworkAdapterArrival')
 [void](Wait-AppCondition -TimeoutSeconds 1 -Condition { $false })
@@ -111,6 +122,13 @@ $script:PluggedIn = @((Get-ListedAdapter 'Spare'), (Get-ListedAdapter 'USB'))
 [void](New-Event -SourceIdentifier 'NetForge.NetworkAdapterRemoval')
 $disappeared = Wait-AppCondition -TimeoutSeconds 20 -Condition { $script:lstAdapters.Items.Count -eq 2 }
 Add-TestResult -Name 'AdapterRemoved' -Data @{ Disappeared = $disappeared; Shown = Get-ShownAdapters; Selected = [string](Get-SelectedAdapter).Name; Address = $script:txtIPAddress.Text }
+
+$guardChoice = @(Get-SelectedAppRoutingInterfaceAlias)
+$script:PluggedIn = @((Get-ListedAdapter 'Office'), (Get-ListedAdapter 'Spare'))
+[void](New-Event -SourceIdentifier 'NetForge.NetworkAdapterArrival')
+[void](Wait-AppCondition -TimeoutSeconds 20 -Condition { $script:lstAdapters.Items[0].Tag.Name -eq 'Office' })
+$guardChoice += Get-SelectedAppRoutingInterfaceAlias
+Add-TestResult -Name 'GuardAdapter' -Data @{ WhileGone = $guardChoice[0]; AfterReturn = $guardChoice[1] }
 
 function Invoke-AutoApplyProfile { param($Trigger) $script:WlanCacheSeen = $script:CachedWlanInterfaceOutput }
 $script:NetworkChangeTimer.Stop()
@@ -138,11 +156,22 @@ $silentServer = New-Object System.Net.Sockets.TcpListener([System.Net.IPAddress]
 $silentServer.Start()
 function Get-PublicIpEndpointList { return @("https://127.0.0.1:$($silentServer.LocalEndpoint.Port)/ip") }
 Update-PublicIP
+$lookupWatch = [System.Diagnostics.Stopwatch]::StartNew()
+$script:txtConnPublicIP.Text = 'waiting'
+[void](Wait-AppCondition -TimeoutSeconds 20 -Condition { $script:txtConnPublicIP.Text -ne 'waiting' })
+Add-TestResult -Name 'SilentLookup' -Data @{ Shown = $script:txtConnPublicIP.Text; Seconds = $lookupWatch.Elapsed.TotalSeconds }
+$silentServer.AcceptTcpClient().Close()
+Update-PublicIP
 $lookupConnected = Wait-AppCondition -TimeoutSeconds 20 -Condition { $silentServer.Pending() }
 if ($lookupConnected) { $lookupClient = $silentServer.AcceptTcpClient() }
 function Resolve-SpeedTestEndpoint { param($Endpoint) return [pscustomobject]@{ Name = 'Silent'; Url = "https://127.0.0.1:$($silentServer.LocalEndpoint.Port)/down" } }
 Invoke-ButtonClick $script:btnSpeedTest
 $connected = Wait-AppCondition -TimeoutSeconds 20 -Condition { $silentServer.Pending() }
+
+# What a Wi-Fi connection that never came back leaves behind.
+$env:TEMP = Split-Path -Parent $env:NETFORGE_TEST_REPORT
+$wifiFile = Join-Path $env:TEMP 'NetForge_WiFi_cutoff.xml'
+[System.IO.File]::WriteAllText($wifiFile, '<keyMaterial>secret</keyMaterial>')
 
 $closeWatch = [System.Diagnostics.Stopwatch]::StartNew()
 $window.Close()
@@ -150,6 +179,7 @@ Add-TestResult -Name 'Closing' -Data @{
     Restarting = [bool]$restarting
     SpeedTestConnected = $connected
     LookupConnected = $lookupConnected
+    WifiFileLeft = Test-Path -LiteralPath $wifiFile
     Adapter = @(Get-Content -LiteralPath $adapterLog) -join ', '
     CloseSeconds = $closeWatch.Elapsed.TotalSeconds
     ClosedAt = [DateTime]::UtcNow.Ticks

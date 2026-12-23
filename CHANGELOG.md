@@ -36,6 +36,9 @@ All notable changes to NetForge will be documented in this file.
 - Fixed one settings change wiping the others when settings.json was locked by a sync or backup program. NetForge now saves nothing in that case and tells you why.
 - Fixed the DNS health test, a file import and the static route list replacing newer results in the diagnostics output. Selecting an adapter doesn't touch that box anymore.
 - The speed test stops after 15 seconds without any data.
+- A profile file that can't be read is now reported by its file name, and only once. The warning used to replace the message after every save, delete and import.
+- When the adapter you picked for the app interface guard is unplugged, the list goes empty until it's back or you pick another one. It used to fall back to the first adapter.
+- The public IP lookup gives up on a server after 5 seconds.
 - Closing NetForge waits up to 10 seconds for a Wi-Fi connection or Discord message it has already started, and the temporary file holding a Wi-Fi password is always deleted.
 
 ## [v1.58.1] - 2026-09-28

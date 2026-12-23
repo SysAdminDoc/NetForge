@@ -1896,6 +1896,7 @@ Describe 'Diagnostics export redaction helpers' {
             'Get-DiagnosticsProxyTokens',
             'Get-ProfileProperty',
             'Get-DiagnosticsLogNameRules',
+            'Test-IPAddressText',
             'Get-DiagnosticsRedactionRules',
             'Get-DiagnosticsRedactionValues',
             'New-DiagnosticsRedactionReport',
@@ -1984,6 +1985,12 @@ Describe 'Diagnostics export redaction helpers' {
         @{ Line = "path=C:\Users\Bob O'Cafe\x.exe SHA256=ABC"; Keeps = 'path=[redacted-path] SHA256=ABC' }
         @{ Line = 'C:\Windows\System32\netsh.exe failed'; Keeps = 'C:\Windows\System32\netsh.exe failed' }
         @{ Line = 'Catalog hash 7cc3602a11e2.'; Keeps = 'Catalog hash 7cc3602a11e2.' }
+        @{ Line = 'Pinging 10.0.0.9...'; Keeps = 'Pinging 10.0.0.9...' }
+        @{ Line = 'Port scan complete: 2 open on 10.0.0.0/24'; Keeps = '2 open on 10.0.0.0/24' }
+        @{ Line = 'Target=10.0.0.9:3389; Host=fe80::1; Port=3389'; Keeps = 'Target=10.0.0.9:3389; Host=fe80::1; Port=3389' }
+        @{ Line = 'DNS lookup for 2001:db8::5 failed'; Keeps = 'DNS lookup for 2001:db8::5 failed' }
+        @{ Line = 'Pinging 10.0.0.9.bobs.example...'; Keeps = 'Pinging [redacted-host]...' }
+        @{ Line = "Profile 'Old site' was not found. Available profiles: none."; Keeps = 'Available profiles: none.' }
     ) {
         $redacted = ConvertTo-DiagnosticsRedactedText -Text $Line -Values (Get-DiagnosticsRedactionValues)
 
@@ -1999,12 +2006,18 @@ Describe 'Diagnostics export redaction helpers' {
             'Pinging 10.0.0.9...'
             'The Garage printer moved to Old site near Visited Cafe, ask bobs-pc'
             'Gateway 10.0.0.9 answered'
+            'Pinging dc...'
+            'Share on DC is full'
+            "Connecting to WiFi network 'Floor, 5'..."
+            'Floor, 5 gave 5 replies'
         ) -join "`n"
 
         $redacted = ConvertTo-DiagnosticsRedactedText -Text $log -Values (Get-DiagnosticsRedactionValues -LogText $log)
 
-        $redacted | Should -Not -Match 'Visited Cafe|Old site|Garage|bobs-pc'
+        $redacted | Should -Not -Match 'Visited Cafe|Old site|Garage|bobs-pc|\bdc\b|Floor'
+        $redacted | Should -Match 'Pinging 10\.0\.0\.9\.\.\.'
         $redacted | Should -Match 'Gateway 10\.0\.0\.9 answered'
+        $redacted | Should -Match '\[redacted-ssid\] gave 5 replies'
     }
 
     It 'redacts a folder below a known share, and proxy addresses split by spaces' {
@@ -2475,6 +2488,14 @@ Describe 'Ending the process with the window' {
         @{ Expected = $true; Case = 'the Explorer command'; Line = 'powershell.exe', '-Command', "if((Get-ExecutionPolicy) -ne 'AllSigned') { }; & 'C:\Tools\NetForge.ps1'" }
         @{ Expected = $true; Case = 'a script block command'; Line = 'powershell.exe', '-Command', '& { C:\Tools\NetForge.ps1 }' }
         @{ Expected = $true; Case = 'a bare path'; Line = 'powershell.exe', '.\NetForge.ps1' }
+        @{ Expected = $true; Case = 'a bare path with parameters'; Line = 'powershell.exe', '-ExecutionPolicy', 'Bypass', '.\NetForge.ps1', '-Silent' }
+        @{ Expected = $true; Case = '-Command with parameters'; Line = 'powershell.exe', '-Command', "& 'C:\Tools\NetForge.ps1' -Silent" }
+        @{ Expected = $true; Case = '-Command split into words'; Line = 'powershell.exe', '-c', '&', "'C:\Tools\NetForge.ps1'", '-Silent' }
+        @{ Expected = $true; Case = 'exit after it'; Line = 'powershell.exe', '-Command', '.\NetForge.ps1; exit' }
+        @{ Expected = $true; Case = '-EncodedCommand'; Line = 'powershell.exe', '-enc', [Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes('.\NetForge.ps1 -Silent')) }
+        @{ Expected = $false; Case = 'a loop around it'; Line = 'powershell.exe', '-Command', "foreach (`$n in 1..3) { & 'C:\Tools\NetForge.ps1' }" }
+        @{ Expected = $false; Case = 'its output piped on'; Line = 'powershell.exe', '-Command', '.\NetForge.ps1 | Out-File x' }
+        @{ Expected = $false; Case = 'another command that names it'; Line = 'powershell.exe', '-Command', 'Get-Content .\NetForge.ps1' }
         @{ Expected = $false; Case = 'a console it was typed into'; Line = @('C:\Windows\powershell.exe') }
         @{ Expected = $false; Case = '-NoExit'; Line = 'powershell.exe', '-NoExit', '-File', 'C:\Tools\NetForge.ps1' }
         @{ Expected = $false; Case = 'more commands after it'; Line = 'powershell.exe', '-Command', '.\NetForge.ps1; Remove-Item x' }

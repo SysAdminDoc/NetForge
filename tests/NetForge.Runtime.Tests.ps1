@@ -111,9 +111,15 @@ Describe 'DNS, profile and IP editors' {
         $seen.PreviewText | Should -Match '^incoming\.json: 1 to import, 1 already here, 1 rejected\.'
         $seen.FilesBefore | Should -Be 'Site_A.json'
         $seen.FilesCancelled | Should -Be 'Site_A.json'
-        $seen.FilesAfter | Should -Be 'Site_A.json, Site_B.json'
+        $seen.FilesAfter | Should -Be 'Site_A.json, Site_B.json, Zz_broken.json'
         $seen.PreviewAfter | Should -Be 'Collapsed'
         $seen.Status | Should -Be 'Imported 1 profile(s), skipped 2'
+        $seen.Diagnostics | Should -Match 'Zz_broken\.json'
+    }
+
+    It 'reports an unreadable profile file once, and keeps the name of an import out of the status text' {
+        $script:Run.Report.NothingNew.AfterRefresh | Should -Be 'a later result'
+        $script:Run.Report.NothingNew.Status | Should -Be 'Nothing to import: 0 to import, 1 already here, 0 rejected. See the diagnostics output.'
     }
 
     It 'reads the DHCP setting of a disabled adapter in the details panel' {
@@ -184,6 +190,11 @@ Describe 'Late results, worker errors and closing' {
         $seen.AfterStop | Should -Match '(?s)^stand-in lookup.*Cycle: [2-9].*127\.0\.0\.1'
     }
 
+    It 'keeps the table of a stopped trace below a ping that finishes later' {
+        $script:Run.Report.StoppedTrace.TableShown | Should -BeTrue
+        $script:Run.Report.StoppedTrace.AfterPing | Should -Match '(?s)TTL=.*Cycle: \d'
+    }
+
     It 'shows a late DNS health result in its own panel only' {
         $seen = $script:Run.Report.LateHealth
         $seen.Output | Should -Be 'newer lookup'
@@ -220,6 +231,20 @@ Describe 'Late results, worker errors and closing' {
         $seen.Shown | Should -Be 'Spare Up, USB Up'
         $seen.Selected | Should -BeNullOrEmpty
         $seen.Address | Should -BeNullOrEmpty
+    }
+
+    It "never picks another adapter for the app guard, and picks the chosen one again when it's back" {
+        $script:Run.Report.GuardAdapter.WhileGone | Should -BeNullOrEmpty
+        $script:Run.Report.GuardAdapter.AfterReturn | Should -Be 'Office'
+    }
+
+    It 'gives up on a public IP server that never answers' {
+        $script:Run.Report.SilentLookup.Shown | Should -Be 'Error'
+        $script:Run.Report.SilentLookup.Seconds | Should -BeLessThan 12
+    }
+
+    It 'leaves no Wi-Fi password file behind when it closes' {
+        $script:Run.Report.Closing.WifiFileLeft | Should -BeFalse
     }
 
     It 'forgets the last Wi-Fi network before it checks auto-apply rules' {

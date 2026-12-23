@@ -148,6 +148,7 @@ $script:WifiScanRunning = $false
 $script:WifiNetworks = @()
 $script:WifiInterfaceName = $null
 $script:DiagOutputRun = 0
+$script:DiagOutputFooter = ""
 $script:DohUdpFallbackChoice = $null
 $script:CachedWlanInterfaceOutput = $null
 $script:CachedWlanInterfaceOutputTimestamp = [datetime]::MinValue
@@ -169,6 +170,7 @@ $script:LastAutoApplyAttemptKey = ""
 $script:LastScheduledProfileKey = ""
 $script:LastNetworkSnapshot = $null
 $script:LastProfileLoadWarnings = @()
+$script:ShownProfileLoadWarnings = ""
 $script:AutoProfileTimer = $null
 $script:ScheduleProfileTimer = $null
 $script:NetworkChangeTimer = $null
@@ -3234,8 +3236,32 @@ function Test-ProcessRunsOnlyScript {
     if ([System.IO.Path]::GetFileNameWithoutExtension([string]($CommandLine | Select-Object -First 1)) -notin "powershell", "pwsh") { return $false }
     $arguments = @($CommandLine | Select-Object -Skip 1)
     if ($arguments -match '^[-/]noe') { return $false }
-    if ($arguments -match '^[-/]f(i|il|ile)?$') { return $true }
-    return "$($arguments | Select-Object -Last 1)".TrimEnd(" '`"}".ToCharArray()) -like "*$(Split-Path -Leaf $ScriptPath)"
+
+    $scriptName = [System.IO.Path]::GetFileName($ScriptPath)
+    $code = ""
+    for ($i = 0; $i -lt $arguments.Count -and -not $code; $i++) {
+        $rest = "$($arguments | Select-Object -Skip ($i + 1))"
+        if ($arguments[$i] -match '^[-/]f(i|il|ile)?$') { return $true }
+        if ($arguments[$i] -match '^[-/](c|com\w*)$') {
+            $code = $rest
+        } elseif ($arguments[$i] -match '^[-/]e(c|n\w*)?$') {
+            try { $code = [System.Text.Encoding]::Unicode.GetString([Convert]::FromBase64String($rest.Trim())) } catch { return $false }
+        } elseif ($arguments[$i] -notmatch '^[-/]' -and $arguments[$i] -like "*$scriptName*") {
+            $code = "$($arguments[$i]) $rest"
+        }
+    }
+
+    # The call to this script has to be the last thing in the command, on its own or inside & { }.
+    $block = [System.Management.Automation.Language.Parser]::ParseInput($code, [ref]$null, [ref]$null)
+    while ($block) {
+        $last = $block.EndBlock.Statements | Where-Object { $_ -isnot [System.Management.Automation.Language.ExitStatementAst] -or $_.Pipeline } | Select-Object -Last 1
+        if ($last -isnot [System.Management.Automation.Language.PipelineAst] -or $last.PipelineElements.Count -ne 1) { return $false }
+        $command = $last.PipelineElements[0]
+        if ($command -isnot [System.Management.Automation.Language.CommandAst]) { return $false }
+        if ($command.GetCommandName()) { return ($command.GetCommandName() -split '[\\/]')[-1] -eq $scriptName }
+        $block = $command.CommandElements[0].ScriptBlock
+    }
+    return $false
 }
 
 function Start-BackgroundWork {
@@ -6623,6 +6649,15 @@ $($security.SharedKey)
     Start-BackgroundWork -PowerShell $ps -OnCompleted 'Complete-WifiConnect' -FinishOnCloseSeconds 10
 }
 
+function Remove-WifiProfileFiles {
+    # A connection that is cut off can leave its profile file, Wi-Fi password included, in the temp folder.
+    param([int]$OlderThanMinutes = 0)
+
+    Get-ChildItem -Path (Join-Path $env:TEMP "NetForge_WiFi_*.xml") -File -ErrorAction SilentlyContinue |
+        Where-Object { $_.LastWriteTime -le (Get-Date).AddMinutes(-$OlderThanMinutes) } |
+        Remove-Item -Force -ErrorAction SilentlyContinue
+}
+
 function Complete-WifiDisconnect {
     param($Result, [string]$ErrorMessage, [hashtable]$State)
 
@@ -6711,15 +6746,17 @@ function Update-PublicIP {
             [string]$AppVersion
         )
 
+        # A WebClient waits 100 seconds for a server that doesn't answer, and holds up closing the app.
+        Add-Type -AssemblyName System.Net.Http
+        $client = New-Object System.Net.Http.HttpClient
+        $client.Timeout = [TimeSpan]::FromSeconds(5)
+        [void]$client.DefaultRequestHeaders.UserAgent.TryParseAdd("NetForge/$AppVersion")
         $lastEndpoint = ""
         $lastError = ""
         foreach ($endpoint in $EndpointList) {
             $lastEndpoint = $endpoint
-            $wc = $null
             try {
-                $wc = New-Object System.Net.WebClient
-                $wc.Headers.Add("User-Agent", "NetForge/$AppVersion")
-                $ip = $wc.DownloadString($endpoint).Trim()
+                $ip = $client.GetStringAsync($endpoint).GetAwaiter().GetResult().Trim()
                 return [pscustomobject]@{
                     Success = $true
                     IP = $ip
@@ -6727,9 +6764,8 @@ function Update-PublicIP {
                     Error = ""
                 }
             } catch {
-                $lastError = $_.Exception.Message
-            } finally {
-                if ($wc) { $wc.Dispose() }
+                $reason = $_.Exception.GetBaseException()
+                $lastError = if ($reason -is [System.Threading.Tasks.TaskCanceledException]) { "No answer within 5 seconds." } else { $reason.Message }
             }
         }
 
@@ -11922,16 +11958,17 @@ function Get-Profiles {
     $script:LastProfileLoadWarnings = @()
     if (Test-Path $script:ProfilesPath) {
         Get-ChildItem -Path $script:ProfilesPath -Filter "*.json" | ForEach-Object {
+            $file = $_
             try {
-                $content = Read-TextFile -Path $_.FullName | ConvertFrom-Json
+                $content = Read-TextFile -Path $file.FullName | ConvertFrom-Json
                 $validation = Get-ProfileValidationResult -ProfileData $content
                 if ($validation.IsValid) {
                     $profiles += $validation.Profile
                 } else {
-                    $script:LastProfileLoadWarnings += "$($_.Name): $($validation.Message)"
+                    $script:LastProfileLoadWarnings += "$($file.Name): $($validation.Message)"
                 }
             } catch {
-                $script:LastProfileLoadWarnings += "$($_.Name): $($_.Exception.Message)"
+                $script:LastProfileLoadWarnings += "$($file.Name): $($_.Exception.Message)"
             }
         }
     }
@@ -11975,7 +12012,11 @@ function Refresh-ProfileList {
         $script:lstProfiles.Items.Add($emptyItem) | Out-Null
     }
 
-    if ($script:LastProfileLoadWarnings.Count -gt 0) {
+    # Once per set of files, so the result of a save, delete or import stays on screen.
+    $loadWarnings = $script:LastProfileLoadWarnings -join "`n"
+    $isNewWarning = $loadWarnings -and $loadWarnings -ne $script:ShownProfileLoadWarnings
+    $script:ShownProfileLoadWarnings = $loadWarnings
+    if ($isNewWarning) {
         Write-ProfileImportLog -Lines (@("Profile load skipped $($script:LastProfileLoadWarnings.Count) invalid file(s):") + $script:LastProfileLoadWarnings)
         Update-Status "Skipped $($script:LastProfileLoadWarnings.Count) invalid profile file(s); see diagnostics output" -Type Warning
     }
@@ -13639,17 +13680,13 @@ function Set-AppRoutingStatus {
 function Refresh-AppRoutingInterfaceList {
     if (-not $script:cmbAppRoutingInterface) { return }
 
-    $selectedAlias = ""
+    # The list's Tag keeps the last choice, so an adapter that is gone can be chosen again when it returns.
     if ($script:cmbAppRoutingInterface.SelectedItem -and $script:cmbAppRoutingInterface.SelectedItem.Tag) {
-        $selectedAlias = [string]$script:cmbAppRoutingInterface.SelectedItem.Tag
-    } else {
-        try {
-            $selectedAdapter = Get-SelectedAdapter
-            if ($selectedAdapter) { $selectedAlias = [string]$selectedAdapter.Name }
-        } catch {
-            $selectedAlias = ""
-        }
+        $script:cmbAppRoutingInterface.Tag = [string]$script:cmbAppRoutingInterface.SelectedItem.Tag
     }
+    $selectedAlias = [string]$script:cmbAppRoutingInterface.Tag
+    $firstFill = -not $selectedAlias
+    if ($firstFill) { $selectedAlias = [string](Get-SelectedAdapter).Name }
 
     $script:cmbAppRoutingInterface.Items.Clear()
     try {
@@ -13662,7 +13699,7 @@ function Refresh-AppRoutingInterfaceList {
                 $script:cmbAppRoutingInterface.SelectedItem = $item
             }
         }
-        if (-not $script:cmbAppRoutingInterface.SelectedItem -and $script:cmbAppRoutingInterface.Items.Count -gt 0) {
+        if ($firstFill -and -not $script:cmbAppRoutingInterface.SelectedItem -and $script:cmbAppRoutingInterface.Items.Count -gt 0) {
             $script:cmbAppRoutingInterface.SelectedIndex = 0
         }
     } catch {
@@ -14062,7 +14099,14 @@ function Set-DiagOutput {
 
     # A tool that is still running compares this number, so its late result can't replace newer output.
     $script:DiagOutputRun++
+    $script:DiagOutputFooter = ""
     $script:txtDiagOutput.Text = $Text
+}
+
+function Set-DiagResult {
+    # For a tool's result: the same run number, and what was added below in the meantime stays.
+    param([string]$Text)
+    $script:txtDiagOutput.Text = "$Text$script:DiagOutputFooter"
 }
 
 function Invoke-FlushDns {
@@ -14223,12 +14267,12 @@ function Complete-Ping {
 
     if ($State.Run -ne $script:DiagOutputRun) { return }
     if ($ErrorMessage) {
-        $script:txtDiagOutput.Text = "Ping failed: $ErrorMessage"
+        Set-DiagResult "Ping failed: $ErrorMessage"
         Update-Status "Ping failed" -Type Warning
         return
     }
 
-    $script:txtDiagOutput.Text = if (@($Result).Count -gt 0) { $Result | Out-String } else { "Ping returned no output." }
+    Set-DiagResult $(if (@($Result).Count -gt 0) { $Result | Out-String } else { "Ping returned no output." })
     Update-Status "Ping complete"
 }
 
@@ -14259,12 +14303,12 @@ function Complete-Traceroute {
 
     if ($State.Run -ne $script:DiagOutputRun) { return }
     if ($ErrorMessage) {
-        $script:txtDiagOutput.Text = "Traceroute failed: $ErrorMessage"
+        Set-DiagResult "Traceroute failed: $ErrorMessage"
         Update-Status "Traceroute failed" -Type Warning
         return
     }
 
-    $script:txtDiagOutput.Text = if (@($Result).Count -gt 0) { $Result | Out-String } else { "Traceroute returned no output." }
+    Set-DiagResult $(if (@($Result).Count -gt 0) { $Result | Out-String } else { "Traceroute returned no output." })
     Update-Status "Traceroute complete"
 }
 
@@ -14496,7 +14540,8 @@ function Stop-MtrTrace {
     $script:btnMtrTrace.Content = Get-UiString -Key "button.mtr.start" -DefaultValue "Start MTR"
     if ($script:MtrOutput -and $script:MtrOutputRun -ne $script:DiagOutputRun) {
         # Below what's there and without a new run number, so a tool that's still running can show its result.
-        $script:txtDiagOutput.Text = "$($script:txtDiagOutput.Text.TrimEnd())`n`n$script:MtrOutput"
+        $script:DiagOutputFooter = "`n`n$script:MtrOutput"
+        Set-DiagResult $script:txtDiagOutput.Text.TrimEnd()
     }
     Update-Status "MTR trace stopped"
 }
@@ -14768,14 +14813,14 @@ function Complete-ReachabilityWizard {
 
     $isCurrent = $State.Run -eq $script:DiagOutputRun
     if ($ErrorMessage) {
-        if ($isCurrent) { $script:txtDiagOutput.Text = "Reachability wizard failed: $ErrorMessage" }
+        if ($isCurrent) { Set-DiagResult "Reachability wizard failed: $ErrorMessage" }
         Write-OperationLog -Action "Reachability wizard" -Result "Failed" -Detail $ErrorMessage
         Update-Status "Reachability wizard failed: $ErrorMessage" -Type Error
         return
     }
 
     $probe = @($Result)[0]
-    if ($isCurrent) { $script:txtDiagOutput.Text = Format-ReachabilityProbeReport -Result $probe }
+    if ($isCurrent) { Set-DiagResult (Format-ReachabilityProbeReport -Result $probe) }
     Write-OperationLog -Action "Reachability wizard" -Result "Succeeded" -Detail "Target=$($probe.DisplayTarget); DNS=$($probe.DnsStatus); Gateway=$($probe.GatewayStatus); Route=$($probe.RouteStatus); Port=$($probe.PortStatus); MTU=$($probe.MtuStatus)"
     Update-Status "Reachability wizard complete" -Type Success
 }
@@ -14994,7 +15039,7 @@ function Complete-PortScan {
 
     $isCurrent = $State.Run -eq $script:DiagOutputRun
     if ($ErrorMessage) {
-        if ($isCurrent) { $script:txtDiagOutput.Text = "Port scan failed: $ErrorMessage" }
+        if ($isCurrent) { Set-DiagResult "Port scan failed: $ErrorMessage" }
         Write-OperationLog -Action "Port scan" -Result "Failed" -Detail $ErrorMessage
         Update-Status "Port scan failed: $ErrorMessage" -Type Error
         return
@@ -15003,7 +15048,7 @@ function Complete-PortScan {
     $scan = @($Result)[0]
     $open = @($scan.Results)
     if ($isCurrent) {
-        $script:txtDiagOutput.Text = Format-PortScanRows -Results $open -Target $State.Target -TargetCount $State.TargetCount -Ports $State.Ports -ElapsedMs $scan.ElapsedMs
+        Set-DiagResult (Format-PortScanRows -Results $open -Target $State.Target -TargetCount $State.TargetCount -Ports $State.Ports -ElapsedMs $scan.ElapsedMs)
     }
     Write-OperationLog -Action "Port scan" -Result "Succeeded" -Detail "Target=$($State.Target); Open=$($open.Count); DurationMs=$($scan.ElapsedMs)"
     Update-Status "Port scan complete: $($open.Count) open on $($State.Target)"
@@ -15683,13 +15728,13 @@ function Complete-RdapLookup {
     $lookup = @($Result)[0]
     if ($ErrorMessage -or -not $lookup -or -not $lookup.Success) {
         $reason = if ($ErrorMessage) { $ErrorMessage } elseif ($lookup -and $lookup.Error) { $lookup.Error } else { "No response." }
-        $script:txtDiagOutput.Text = "RDAP lookup failed: $reason"
+        Set-DiagResult "RDAP lookup failed: $reason"
         Write-OperationLog -Action "RdapLookup" -Result "Error" -Detail $reason
         Update-Status "RDAP lookup failed" -Type Error
         return
     }
 
-    $script:txtDiagOutput.Text = Format-RdapLookupReport -QueryAddress $State.Address -RdapResponse $lookup.Data
+    Set-DiagResult (Format-RdapLookupReport -QueryAddress $State.Address -RdapResponse $lookup.Data)
     Write-OperationLog -Action "RdapLookup" -Result "Info" -Detail "address=$($State.Address)"
     Update-Status "RDAP lookup complete" -Type Success
 }
@@ -15924,6 +15969,15 @@ function Get-DiagnosticsProxyTokens {
     return @($tokens)
 }
 
+function Test-IPAddressText {
+    # An address on its own, or with a port or prefix length.
+    param([string]$Text)
+
+    $address = $null
+    $bare = $Text -replace '/\d+$' -replace '^\[(.+)\](?::\d+)?$', '$1' -replace '^([\d.]+):\d+$', '$1'
+    return $bare -match '[.:].*[.:]' -and [System.Net.IPAddress]::TryParse($bare, [ref]$address)
+}
+
 function Get-DiagnosticsLogNameRules {
     # Logs can name hosts, networks and profiles that are saved nowhere, so these go by the words around them.
     return @(
@@ -15933,7 +15987,7 @@ function Get-DiagnosticsLogNameRules {
         [pscustomobject]@{ Category = "SSIDs"; Replacement = "[redacted-ssid]"; Pattern = '(?m)(?<=\bSignature=\d*\|).+(?=\|[^|\n]*\|[^|\n]*$)' }
         [pscustomobject]@{ Category = "SSIDs"; Replacement = "[redacted-ssid]"; Pattern = '(?<=\b(?:network|request sent for) '')[^\t\r\n]+(?='')' }
         [pscustomobject]@{ Category = "SSIDs"; Replacement = "[redacted-ssid]"; Pattern = '(?<=\bProfile )(?!["''=])\S.*?(?= is added on interface)' }
-        [pscustomobject]@{ Category = "ProfileNames"; Replacement = "[redacted-profile]"; Pattern = '(?m)(?<=\bAvailable profiles: ).+(?=\.\s*$)' }
+        [pscustomobject]@{ Category = "ProfileNames"; Replacement = "[redacted-profile]"; Pattern = '(?m)(?<=\bAvailable profiles: )(?!none\.\s*$).+(?=\.\s*$)' }
         [pscustomobject]@{ Category = "ProfileNames"; Replacement = "[redacted-profile]"; Pattern = '(?<=\b(?:Profile|Applying|Skipped)=)[^;\t\r\n]+' }
         [pscustomobject]@{ Category = "ProfileNames"; Replacement = "[redacted-profile]"; Pattern = '(?<=\bprofile '')[^\t\r\n]+(?='')' }
         [pscustomobject]@{ Category = "ProfileNames"; Replacement = "[redacted-profile]"; Pattern = '(?<=\bprofile ")[^"\t\r\n]+(?=")' }
@@ -15997,10 +16051,11 @@ function Get-DiagnosticsRedactionValues {
     foreach ($rule in Get-DiagnosticsLogNameRules) {
         foreach ($text in @($LogText | Where-Object { $_ })) {
             foreach ($match in [regex]::Matches($text, $rule.Pattern, [System.Text.RegularExpressions.RegexOptions]::IgnoreCase)) {
-                $address = $null
-                if ([System.Net.IPAddress]::TryParse(($match.Value -split '/')[0], [ref]$address)) { continue }
-                foreach ($name in @($match.Value) + @($match.Value -split ', ')) {
-                    Add-DiagnosticsValue -List $lists[$rule.Category] -Value $name
+                if ($rule.Category -eq "HostNames" -and (Test-IPAddressText -Text $match.Value)) { continue }
+                Add-DiagnosticsValue -List $lists[$rule.Category] -Value $match.Value
+                if ($rule.Category -eq "ProfileNames") {
+                    # Several profiles are logged as one list.
+                    foreach ($name in $match.Value -split ', ') { Add-DiagnosticsValue -List $lists.ProfileNames -Value $name }
                 }
             }
         }
@@ -16036,7 +16091,7 @@ function Get-DiagnosticsRedactionRules {
     & $addValues "ProxyServers" $Values.ProxyServers '[redacted-proxy]'
     & $addValues "MappedDrivePaths" $Values.SharePaths '\\[redacted-host]\[redacted-share]'
     & $addRule "MappedDrivePaths" "\\\\(?!\[redacted-host\]\\\[redacted-share\](?!\\))[^\\\s`"']+\\$pathEnd" '\\[redacted-host]\[redacted-share]'
-    & $addValues "HostNames" $Values.HostNames '[redacted-host]' 3
+    & $addValues "HostNames" $Values.HostNames '[redacted-host]' 2
     foreach ($rule in Get-DiagnosticsLogNameRules) { & $addRule $rule.Category $rule.Pattern $rule.Replacement }
     & $addValues "SSIDs" $Values.SSIDs '[redacted-ssid]'
     & $addValues "GatewayMacs" $Values.GatewayMacs '[redacted-mac]'
@@ -16060,10 +16115,19 @@ function ConvertTo-DiagnosticsRedactedText {
     if (-not $PrivacyMode) { return $result }
 
     foreach ($rule in $Values.Rules) {
-        $count = [regex]::Matches($result, $rule.Pattern, [System.Text.RegularExpressions.RegexOptions]::IgnoreCase).Count
-        if ($count -eq 0) { continue }
-        Add-DiagnosticsRedactionCount -Report $Report -Category $rule.Category -Count $count
-        $result = [regex]::Replace($result, $rule.Pattern, $rule.Replacement, [System.Text.RegularExpressions.RegexOptions]::IgnoreCase)
+        $found = @([regex]::Matches($result, $rule.Pattern, [System.Text.RegularExpressions.RegexOptions]::IgnoreCase) | ForEach-Object { $_.Value })
+        $replacement = $rule.Replacement
+        if ($rule.Category -eq "HostNames") {
+            # The export says that IP addresses stay in.
+            $found = @($found | Where-Object { -not (Test-IPAddressText -Text $_) })
+            $replacement = [System.Text.RegularExpressions.MatchEvaluator]{
+                param($match)
+                if (Test-IPAddressText -Text $match.Value) { $match.Value } else { $rule.Replacement }
+            }
+        }
+        if ($found.Count -eq 0) { continue }
+        Add-DiagnosticsRedactionCount -Report $Report -Category $rule.Category -Count $found.Count
+        $result = [regex]::Replace($result, $rule.Pattern, $replacement, [System.Text.RegularExpressions.RegexOptions]::IgnoreCase)
     }
     return $result
 }
@@ -16369,7 +16433,7 @@ function Show-ProfileImportPreview {
 
         $counts = "$($preview.AcceptedCount) to import, $($preview.ConflictingCount) already here, $($preview.RejectedCount) rejected"
         if ($preview.AcceptedCount -eq 0) {
-            Update-Status "Nothing to import from $(Split-Path -Leaf $Path): $counts. See the diagnostics output." -Type Warning
+            Update-Status "Nothing to import: $counts. See the diagnostics output." -Type Warning
             return
         }
 
@@ -16407,15 +16471,17 @@ function Complete-ProfileImport {
             $imported++
         }
         $message = "Imported $imported profile(s)"
+        $type = "Success"
         if ($skipped -gt 0) {
-            Update-Status "$message, skipped $skipped" -Type Warning
-        } else {
-            Update-Status $message -Type Success
+            $message += ", skipped $skipped"
+            $type = "Warning"
         }
     } catch {
-        Update-Status "Import stopped after $imported profile(s): $($_.Exception.Message)" -Type Error
+        $message = "Import stopped after $imported profile(s): $($_.Exception.Message)"
+        $type = "Error"
     }
     Refresh-ProfileList
+    Update-Status $message -Type $type
 }
 
 if (-not [string]::IsNullOrWhiteSpace($ApplyProfile)) {
@@ -16709,6 +16775,7 @@ $window.Add_Closing({
         $window.Hide()
         Start-Sleep -Milliseconds 100
     }
+    Remove-WifiProfileFiles
     if ($script:RdpRestoreSnapshot) {
         [void](Invoke-RdpProfileRevert -Reason "app close")
     }
@@ -16721,6 +16788,8 @@ $window.Add_Closing({
 # ============================================================================
 # INITIALIZATION
 # ============================================================================
+# Another NetForge window could be connecting right now, so leave a new file alone.
+Remove-WifiProfileFiles -OlderThanMinutes 1
 Refresh-AdapterList
 Initialize-DnsPresetCatalog
 Refresh-DnsPresets
