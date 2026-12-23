@@ -290,3 +290,28 @@ Describe 'DNS benchmark' {
         $script:Run.Report.AllSilent.Output | Should -Not -Match 'Fastest'
     }
 }
+
+Describe 'Command line' {
+    BeforeAll {
+        $workPath = Join-Path $TestDrive 'app-cli'
+        $runtimePath = Join-Path $PSScriptRoot 'runtime'
+        $script:CliApp = New-AppUnderTest -RepoRoot $script:RepoRoot -WorkPath $workPath -DriverPath (Join-Path $runtimePath 'Window.driver.ps1') -ExtraStubPath (Join-Path $runtimePath 'FakeAdapter.ps1')
+        $script:CliConfig = Join-Path $workPath 'File\AppData\NetForge'
+        New-Item -Path (Join-Path $script:CliConfig 'Profiles') -ItemType Directory -Force | Out-Null
+        Set-Content -LiteralPath (Join-Path $script:CliConfig 'Profiles\Plant.json') -Value (ConvertTo-Json -InputObject @{
+            Name = 'Plant'; UseDHCP = $false; IPAddress = '10.0.0.77'; PrefixLength = 24; Gateway = '10.0.0.254'; UseDHCPForDNS = $false; PrimaryDNS = '10.0.0.254'
+        })
+    }
+
+    It 'applies a profile with -ApplyProfile and ends without opening the window' {
+        $run = Invoke-AppUnderTest -AppPath $script:CliApp -LaunchMode File -AppArguments '-ApplyProfile', 'Plant'
+
+        $run.ExitCode | Should -Be 0 -Because $run.Console
+        $run.Console | Should -Match "Applied profile 'Plant' to adapter 'Bench'"
+        $run.Report | Should -BeNullOrEmpty -Because 'the window must not open'
+        $state = Get-Content -LiteralPath (Join-Path $script:CliConfig 'fake-adapter.json') -Raw | ConvertFrom-Json
+        @($state.Addresses.IPAddress) | Should -Be @('10.0.0.77')
+        @($state.Gateways.NextHop) | Should -Be @('10.0.0.254')
+        @($state.Dns) | Should -Be @('10.0.0.254')
+    }
+}

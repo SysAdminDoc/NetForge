@@ -16418,6 +16418,11 @@ function Complete-ProfileImport {
     Refresh-ProfileList
 }
 
+if (-not [string]::IsNullOrWhiteSpace($ApplyProfile)) {
+    Initialize-DnsPresetCatalog
+    Invoke-CliApplyProfile -ProfileName $ApplyProfile -AdapterSelector $AdapterName -Quiet:$Silent
+}
+
 # ============================================================================
 # EVENT HANDLERS
 # ============================================================================

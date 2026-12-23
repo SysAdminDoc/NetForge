@@ -7,6 +7,7 @@ function New-AppUnderTest {
         [Parameter(Mandatory = $true)][string]$RepoRoot,
         [Parameter(Mandatory = $true)][string]$WorkPath,
         [Parameter(Mandatory = $true)][string]$DriverPath,
+        [string[]]$ExtraStubPath = @(),
         [string]$SourcePath = (Join-Path $RepoRoot 'NetForge.ps1')
     )
 
@@ -16,19 +17,22 @@ function New-AppUnderTest {
     $elevation = $ast.EndBlock.Statements | Where-Object {
         $_ -is [System.Management.Automation.Language.IfStatementAst] -and $_.Clauses[0].Item1.Extent.Text -eq '-not $isAdmin'
     }
-    $eventStart = $ast.EndBlock.Statements | Where-Object { $_.Extent.Text.StartsWith('$cmbUiTheme.Add_SelectionChanged') }
+    # The command-line mode is the first thing that runs after the functions, and it changes the network.
+    $commandLine = $ast.EndBlock.Statements | Where-Object { $_.Extent.Text.StartsWith('if (-not [string]::IsNullOrWhiteSpace($ApplyProfile))') }
     $showWindow = $ast.EndBlock.Statements | Where-Object { $_.Extent.Text -eq '$window.Show()' }
     $windowLoop = $ast.EndBlock.Statements | Where-Object { $_.Extent.Text -eq '[System.Windows.Threading.Dispatcher]::PushFrame($script:WindowLoop)' }
-    foreach ($found in @($elevation), @($eventStart), @($showWindow), @($windowLoop)) {
+    foreach ($found in @($elevation), @($commandLine), @($showWindow), @($windowLoop)) {
         if ($found.Count -ne 1) { throw "NetForge.ps1 no longer has the shape the runtime harness expects." }
     }
 
     $stubPath = Join-Path $PSScriptRoot 'Stubs.ps1'
     $builder = New-Object System.Text.StringBuilder
     [void]$builder.Append($source.Substring(0, $elevation.Extent.StartOffset))
-    [void]$builder.Append($source.Substring($elevation.Extent.EndOffset, $eventStart.Extent.StartOffset - $elevation.Extent.EndOffset))
-    [void]$builder.Append(". '$($stubPath.Replace("'", "''"))'`n")
-    [void]$builder.Append($source.Substring($eventStart.Extent.StartOffset, $showWindow.Extent.StartOffset - $eventStart.Extent.StartOffset))
+    [void]$builder.Append($source.Substring($elevation.Extent.EndOffset, $commandLine.Extent.StartOffset - $elevation.Extent.EndOffset))
+    foreach ($path in @($stubPath) + $ExtraStubPath) {
+        [void]$builder.Append(". '$($path.Replace("'", "''"))'`n")
+    }
+    [void]$builder.Append($source.Substring($commandLine.Extent.StartOffset, $showWindow.Extent.StartOffset - $commandLine.Extent.StartOffset))
     [void]$builder.Append(". '$($DriverPath.Replace("'", "''"))'")
     [void]$builder.Append($source.Substring($windowLoop.Extent.EndOffset))
 
@@ -59,7 +63,8 @@ function New-AppUnderTest {
 function Invoke-AppUnderTest {
     param(
         [Parameter(Mandatory = $true)][string]$AppPath,
-        [Parameter(Mandatory = $true)][ValidateSet('File', 'CallOperator')][string]$LaunchMode
+        [Parameter(Mandatory = $true)][ValidateSet('File', 'CallOperator')][string]$LaunchMode,
+        [string[]]$AppArguments = @()
     )
 
     $runPath = Join-Path (Split-Path -Parent $AppPath) $LaunchMode
@@ -72,7 +77,7 @@ function Invoke-AppUnderTest {
         $env:PATH = "$(Join-Path (Split-Path -Parent $AppPath) 'bin');$env:PATH"
         $common = @('-NoProfile', '-NonInteractive', '-STA', '-ExecutionPolicy', 'Bypass')
         $console = if ($LaunchMode -eq 'File') {
-            & powershell.exe @common -File $AppPath 2>&1
+            & powershell.exe @common -File $AppPath @AppArguments 2>&1
         } else {
             & powershell.exe @common -Command "& '$($AppPath.Replace("'", "''"))'" 2>&1
         }
