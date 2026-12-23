@@ -65,3 +65,37 @@ Describe 'Background tools, started by <LaunchMode>' -ForEach @(
         $script:Run.Report.NetworkChange.Output | Should -Match '^NetworkAddressChanged'
     }
 }
+
+Describe 'Adapter IP editor' {
+    BeforeAll {
+        $appPath = New-AppUnderTest -RepoRoot $script:RepoRoot -WorkPath (Join-Path $TestDrive 'app-editor') -DriverPath (Join-Path $PSScriptRoot 'runtime\AdapterEditor.driver.ps1')
+        $script:Run = Invoke-AppUnderTest -AppPath $appPath -LaunchMode File
+        $script:Run.ExitCode | Should -Be 0 -Because $script:Run.Console
+    }
+
+    It 'shows <Address>/<Prefix> via <Gateway> after switching to <Case>' -ForEach @(
+        @{ Case = 'SameAdapter'; Address = '10.10.10.5'; Prefix = '24'; Subnet = '255.255.255.0'; Gateway = '10.10.10.1'; Dhcp = $false }
+        @{ Case = 'NoAddressDhcp'; Address = ''; Prefix = ''; Subnet = ''; Gateway = ''; Dhcp = $true }
+        @{ Case = 'NoAddressStatic'; Address = ''; Prefix = ''; Subnet = ''; Gateway = ''; Dhcp = $false }
+        @{ Case = 'DisabledDhcp'; Address = ''; Prefix = ''; Subnet = ''; Gateway = ''; Dhcp = $true }
+        @{ Case = 'DisabledStatic'; Address = ''; Prefix = ''; Subnet = ''; Gateway = ''; Dhcp = $false }
+        @{ Case = 'NoGateway'; Address = '192.168.50.7'; Prefix = '16'; Subnet = '255.255.0.0'; Gateway = ''; Dhcp = $true }
+        @{ Case = 'NothingSelected'; Address = ''; Prefix = ''; Subnet = ''; Gateway = ''; Dhcp = $false }
+    ) {
+        $seen = $script:Run.Report.$Case
+        $seen.Address | Should -BeExactly $Address
+        $seen.Prefix | Should -BeExactly $Prefix
+        $seen.Subnet | Should -BeExactly $Subnet
+        $seen.Gateway | Should -BeExactly $Gateway
+        $seen.Dhcp | Should -Be $Dhcp
+        $seen.Static | Should -Be (-not $Dhcp)
+    }
+
+    It 'reads the adapter again exactly once <Case>' -ForEach @(
+        @{ Case = 'AfterRestore' }
+        @{ Case = 'AfterProfileApply' }
+        @{ Case = 'AfterIPApply' }
+    ) {
+        $script:Run.Report.$Case.Refreshes | Should -Be 1 -Because $script:Run.Report.$Case.Status
+    }
+}

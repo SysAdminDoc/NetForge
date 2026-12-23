@@ -11,6 +11,9 @@ All notable changes to NetForge will be documented in this file.
 - Fixed: The DNS benchmark lists every server it tested, not only one.
 - Fixed: WiFi scan, connect and disconnect, plus MAC override and revert, report how they ended and leave their buttons usable.
 - Reliability: Ping stops after 60 seconds and traceroute after 120 if Windows never answers, and the window says so.
+- Fixed: The IP editor no longer keeps the last adapter's address, mask or gateway when you select an adapter that has none, so Apply can't put them on the wrong adapter.
+- Fixed: A disabled adapter shows its real DHCP or static setting.
+- Fixed: After an apply or a restore, the adapter is read again once. It used to repeat every half second and overwrite what you were typing.
 
 ## [v1.58.1] - 2026-09-28
 

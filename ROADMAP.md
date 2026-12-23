@@ -12,20 +12,6 @@ From the 2026-12-23 research pass. Findings, labels and sources are in RESEARCH.
 
 ### P0
 
-- [ ] P0 — Stop the one-shot refresh timers after a single tick
-  Why: Each apply or restore leaves a 500 ms timer running for good, which re-queries the adapter on the UI thread and overwrites what the user types in the IP editor.
-  Evidence: One restore called `Update-AdapterDisplay` 10 times in 5.2 seconds. `$refreshTimer` is out of scope when the tick runs.
-  Touches: `NetForge.ps1` 3889, 12122, 12519. Use one `Start-OneShotTimer` function that stops the timer passed in as the event sender.
-  Acceptance: A test counts exactly one `Update-AdapterDisplay` call in the 3 seconds after a restore, a profile apply and a manual IP apply.
-  Complexity: S
-
-- [ ] P0 — Clear the IP editor when the selected adapter has no IPv4 address
-  Why: The fields keep the previous adapter's address, so Apply puts it on the wrong adapter.
-  Evidence: Reproduced with stand-in snapshots: 10.10.10.5, its mask, its gateway and Static stayed on screen after switching to an adapter with no address.
-  Touches: `Update-AdapterDisplay` (5354).
-  Acceptance: After switching to an adapter with no IPv4 address, the IP, prefix, mask and gateway fields are empty and DHCP or Static matches that adapter's real setting. A regression test covers it.
-  Complexity: S
-
 - [ ] P0 — Retire DNS presets that are dead or changed owner
   Why: `80.80.80.80` and `80.80.81.81` now belong to CheckMe S.r.l. and still answer, so the Freenom preset sends lookups to a company the user never chose. Six more presets don't work as offered.
   Evidence: https://rdap.db.ripe.net/ip/80.80.80.80, https://rdap.arin.net/registry/ip/76.76.19.19, https://mullvad.net/en/help/dns-over-https-and-dns-over-tls, https://blog.uncensoreddns.org/dns-servers/, https://libredns.gr/, https://freedns.zone/en/; no answer from the FreeDNS and puntCAT addresses on 2026-12-23.

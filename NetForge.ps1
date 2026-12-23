@@ -3197,6 +3197,23 @@ function Show-MessageBox {
 # UI thread: -Result (array), -ErrorMessage (empty on success) and -State (the caller's hashtable,
 # plus PowerShell). The tick handler must stay a plain script block. GetNewClosure() would move it
 # to its own module, where $script: is empty and the app's functions can be out of reach.
+function Start-OneShotTimer {
+    param(
+        [int]$DelayMilliseconds,
+        [string]$Command
+    )
+
+    $timer = New-Object System.Windows.Threading.DispatcherTimer
+    $timer.Interval = [TimeSpan]::FromMilliseconds($DelayMilliseconds)
+    $timer.Tag = $Command
+    $timer.Add_Tick({
+        param($source, $eventInfo)
+        $source.Stop()
+        & $source.Tag
+    })
+    $timer.Start()
+}
+
 function Start-BackgroundWork {
     param(
         [Parameter(Mandatory = $true)][System.Management.Automation.PowerShell]$PowerShell,
@@ -3949,10 +3966,7 @@ function Invoke-RestoreLastNetworkState {
     $result = Restore-NetworkSnapshot -Snapshot $script:LastNetworkSnapshot
     if ($result.Restored) {
         Update-Status $result.Message -Type Success
-        $refreshTimer = New-Object System.Windows.Threading.DispatcherTimer
-        $refreshTimer.Interval = [TimeSpan]::FromMilliseconds(500)
-        $refreshTimer.Add_Tick({ $refreshTimer.Stop(); Update-AdapterDisplay })
-        $refreshTimer.Start()
+        Start-OneShotTimer -DelayMilliseconds 500 -Command "Update-AdapterDisplay"
     } else {
         Update-Status "Restore failed: $($result.Message)" -Type Error
         Show-MessageBox -Message "Failed to restore the last network state:`n$($result.Message)" -Title "Restore Failed" -Icon Error
@@ -5410,6 +5424,19 @@ function Get-AdapterDisplaySnapshot {
     }
 }
 
+function Set-IPv4EditorFields {
+    param(
+        $Address,
+        $DefaultRoute
+    )
+
+    # Always writes all four fields, so nothing is left over from the adapter shown before.
+    $script:txtIPAddress.Text = if ($Address) { $Address.IPAddress } else { "" }
+    $script:txtPrefix.Text = if ($Address) { $Address.PrefixLength.ToString() } else { "" }
+    $script:txtSubnet.Text = if ($Address) { Get-SubnetFromPrefix -Prefix $Address.PrefixLength } else { "" }
+    $script:txtGateway.Text = if ($DefaultRoute) { $DefaultRoute.NextHop } else { "" }
+}
+
 function Update-AdapterDisplay {
     $adapter = Get-SelectedAdapter
     if ($null -eq $adapter) {
@@ -5417,6 +5444,7 @@ function Update-AdapterDisplay {
         $script:txtCurrentIP.Text = "--"
         $script:txtMAC.Text = "--"
         $script:txtStatus.Text = "--"
+        Set-IPv4EditorFields
         if ($script:chkConfigureIPv6Address) { $script:chkConfigureIPv6Address.IsChecked = $false }
         if ($script:txtIPv6Address) { $script:txtIPv6Address.Text = "" }
         if ($script:txtIPv6Prefix) { $script:txtIPv6Prefix.Text = "64" }
@@ -5444,21 +5472,18 @@ function Update-AdapterDisplay {
         $ipConfig = $snapshot.IPv4Address
         if ($ipConfig) {
             $script:txtCurrentIP.Text = $ipConfig.IPAddress
-            $script:txtIPAddress.Text = $ipConfig.IPAddress
-            $script:txtPrefix.Text = $ipConfig.PrefixLength.ToString()
-            $script:txtSubnet.Text = Get-SubnetFromPrefix -Prefix $ipConfig.PrefixLength
         } else {
             $script:txtCurrentIP.Text = Get-UiString -Key "status.notConfigured" -DefaultValue "Not configured"
         }
 
-        # Get gateway
-        $gateway = $snapshot.IPv4DefaultRoute
-        if ($gateway) {
-            $script:txtGateway.Text = $gateway.NextHop
-        }
+        Set-IPv4EditorFields -Address $ipConfig -DefaultRoute $snapshot.IPv4DefaultRoute
 
-        # Check if DHCP
-        $dhcpEnabled = $snapshot.IPv4Interface.Dhcp -eq "Enabled"
+        # A disabled adapter has no IP interface, but Windows still keeps its DHCP setting.
+        $dhcpEnabled = if ($snapshot.IPv4Interface) {
+            $snapshot.IPv4Interface.Dhcp -eq "Enabled"
+        } else {
+            $snapshot.CimConfig.DHCPEnabled -eq $true
+        }
         if ($dhcpEnabled) {
             $script:rbDHCP.IsChecked = $true
         } else {
@@ -12039,10 +12064,7 @@ function Invoke-ApplyProfileObject {
         Update-Status "Profile '$($ProfileData.Name)' applied successfully" -Type Success
         Send-DiscordProfileWebhook -ProfileData $ProfileData -Adapter $Adapter -Source $Source -Synchronous:($Source -eq "Cli")
         if ($Source -ne "Cli" -and $script:txtAdapterName) {
-            $applyRefreshTimer = New-Object System.Windows.Threading.DispatcherTimer
-            $applyRefreshTimer.Interval = [TimeSpan]::FromMilliseconds(500)
-            $applyRefreshTimer.Add_Tick({ $applyRefreshTimer.Stop(); Update-AdapterDisplay })
-            $applyRefreshTimer.Start()
+            Start-OneShotTimer -DelayMilliseconds 500 -Command "Update-AdapterDisplay"
         }
         return $true
     }
@@ -12428,10 +12450,7 @@ function Apply-IPConfiguration {
 
     if ($success) {
         Update-Status "$($target.StatusMessage) on $($adapter.Name)" -Type Success
-        $ipRefreshTimer = New-Object System.Windows.Threading.DispatcherTimer
-        $ipRefreshTimer.Interval = [TimeSpan]::FromMilliseconds(500)
-        $ipRefreshTimer.Add_Tick({ $ipRefreshTimer.Stop(); Update-AdapterDisplay })
-        $ipRefreshTimer.Start()
+        Start-OneShotTimer -DelayMilliseconds 500 -Command "Update-AdapterDisplay"
     }
 }
 
