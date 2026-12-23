@@ -1,111 +1,335 @@
-# Research - NetForge
+# Research — NetForge
+
+Date: 2026-12-23 — replaces all prior research.
+
+Based on commit `aa3eaf1` (v1.58.1, 2026-09-28). Line numbers refer to `NetForge.ps1` at that commit. Each finding carries one of these labels:
+
+- **Verified**: reproduced by running the real function on Windows PowerShell 5.1 against loopback targets, stand-in adapters or temp files, or read directly on the cited page.
+- **Likely**: read in the code, and it follows a pattern that was reproduced elsewhere.
+- **Assumption**: a judgment, not a measurement.
+- **Needs live validation**: has to be tried on a real adapter or a test machine before anyone builds on it.
 
 ## Executive Summary
-NetForge is a Windows PowerShell 5.1/WPF network operations console for adapter profile switching, DNS configuration, encrypted-DNS diagnostics, profile automation, app routing guards, and local troubleshooting. Its strongest current shape is the portable single-script release: v1.51.0 now includes rollback-aware network changes, DPAPI-protected webhook storage, app guard reconciliation, redacted diagnostics exports, DNS-over-HTTPS/TLS/QUIC health checks, optional local DoQ proxy launch, scheduled/event/tray/CLI/RDP profile workflows, localization, themes, compact mode, and a release zip with checksum assets. The highest-value direction is to keep hardening trust, upgrade safety, degraded-state observability, and rendered release evidence before adding larger diagnostic domains.
 
-Top opportunities:
-- P1: Add DoQ proxy binary trust evidence, stdout/stderr capture, session health, and recovery guidance for operator-provided `dnsproxy.exe`.
-- P1: Refresh release evidence by replacing the stale screenshot, fixing the README screenshot section, and adding local visual/package smoke tied to `version.json`.
-- P1: Add an in-app GitHub release/checksum verifier that never auto-installs and respects endpoint-policy/offline states.
-- P2: Add settings schema validation, migration backups, and corrupt-settings quarantine as the settings surface grows.
-- P2: Add local DNS provider catalog freshness checks plus vendored DLL version/license/advisory gates.
-- P2: Add capability preflight so unavailable cmdlets/modules/tools become explicit degraded states, not late feature failures.
-- P2: Add safe configuration export/import preview and privacy modes separate from diagnostics redaction.
-- P2: Add rendered UI/theme/compact/accessibility smoke tests, GUI locale selection, analyzer-baseline ratcheting, and source-module boundaries while preserving the single-file release.
-- P2/P3: Improve network intelligence with DHCP lease/server identity, Network List Manager-backed auto-apply matching, manual DNS benchmark history, and manual endpoint-policy-gated RDAP/ASN lookup.
+NetForge covers more ground than any free Windows IP switcher found in this pass, but much of its diagnostics side doesn't work. Eight features were run and none of them ever shows a result, because their result handlers lose access to the app's own state (Verified). The Ping Test, Network Tools Ping and Continuous Ping also fail in v1.51.0, the version people can download today. Two more defects can put a wrong address on an adapter, and several DNS presets are dead or now belong to a different company. Fix those before adding anything. After that, the best openings are the things field technicians ask for and scripts do badly: several addresses on one adapter, a warning when an address is already taken, and a rollback that survives a lost connection.
+
+Top opportunities, in order:
+
+1. Repair the result handlers behind 19 background jobs (P0).
+2. Stop the one-shot refresh timers that never stop, and clear the IP editor when the selected adapter has no address (P0).
+3. Retire DNS presets that are dead or changed owner, above all `80.80.80.80` (P0).
+4. Make the diagnostics export valid JSON and redact the fields it misses (P1).
+5. Apply static addresses without losing the others, and roll back when Windows reports a duplicate (P1).
+6. Keep the rollback snapshot on disk and offer a timed revert (P1).
+7. Connect the export privacy, import preview and network identity code that v1.53.0 announced but never wired in (P1).
+8. Test DNS over HTTPS with HTTP/2, so healthy Quad9 and Hurricane Electric servers stop failing (P1).
+9. Support several addresses per profile, plus a static address beside DHCP (P1).
+10. Publish a release once the P0 items are in, since the public build is seven minor versions behind (P1, needs the maintainer's go-ahead).
 
 ## Product Map
-- Core workflows: select adapter; apply DHCP/static IPv4/IPv6 and DNS; configure DNS presets/custom resolvers; test DoH/DoT/DoQ health; optionally launch a local DoQ proxy.
-- Core workflows: save/apply/import/export profiles; trigger profiles by SSID/gateway MAC/schedule/tray/CLI/RDP; rollback IP/DNS/profile changes.
-- Core workflows: run local repair and diagnostics: flush/release/renew/reset, DNS lookup, ping/traceroute/MTR, latency histogram, reachability wizard, port scan, static routes, hosts groups, packet capture, WiFi spectrum, cable diagnostics, diagnostics export, and app interface guards.
-- User personas: Windows laptop roamers, field/helpdesk technicians, privacy-DNS users, small-fleet admins, and power users managing multiple NIC/VPN/WiFi contexts on Windows 10/11 LTSC-friendly systems.
-- Platforms and distribution: Windows 10/11, Windows PowerShell 5.1, WPF/.NET Framework, admin-elevated script, GitHub release zip plus `.sha256`; local signing support exists but no local code-signing certificate is available.
-- Key integrations and data flows: NetTCPIP/DnsClient/NetSecurity cmdlets, WMI/CIM, `netsh`, `ipconfig`, `pktmon`, Windows Firewall/WFP interface filters, NetworkChange events, `%APPDATA%\NetForge` settings/profiles/logs/captures, bundled QRCoder/ZXing.Net DLLs, optional external `dnsproxy.exe`, optional Discord webhook POSTs, and optional endpoint-policy-gated internet lookups.
+
+**Core workflows**
+
+- Pick an adapter, then set DHCP or a static IPv4/IPv6 address, gateway, DNS, metric or MAC address.
+- Save that as a profile. Apply it from the window, the tray, the command line (`-ApplyProfile`, `-AdapterName`, `-Silent`), a schedule, or a network change.
+- Choose DNS from a 37-entry catalog, register DoH or DoT with Windows, or run a local dnsproxy for DoQ.
+- Diagnose with ping, traceroute, MTR, latency histogram, port scan, reachability wizard, DNS lookup, RDAP, speed test, packet capture and a cable check.
+- Edit hosts groups, static routes and per-app firewall rules, and start RDP sessions from a profile.
+
+**User personas**
+
+- Controls and field technicians who move between isolated machine networks. This is the clearest demand: r/PLC threads from 2023 and 2026, and r/sysadmin in 2026.
+- IT staff who support those technicians and don't want to hand out administrator rights.
+- Home and power users who switch DNS providers.
+
+**Platforms and distribution**
+
+- Windows 10 and 11, Windows PowerShell 5.1, WPF. The whole app runs elevated.
+- Ships as a zip on GitHub Releases, unsigned. The latest public release is v1.51.0 (published 2026-06-29, 25 downloads as of 2026-12-23). v1.52.0 through v1.58.1 exist only in source.
+
+**Integrations and data flows**
+
+- Reads and writes through NetTCPIP, DnsClient and NetSecurity cmdlets, `netsh`, `pktmon`, Network List Manager COM and the WinINet proxy registry values.
+- Stores settings, profiles, logs and captures under `%APPDATA%\NetForge`. Sensitive settings use DPAPI.
+- Outbound calls: public IP lookup, release check, RDAP, speed test and an optional Discord webhook. There is no telemetry.
+- Bundled files: `lib/QRCoder.dll` 1.8.0.0, `lib/zxing.dll` 0.16.11.0, `dns-providers.json`, `strings/en-US.json`, `strings/es-ES.json`.
 
 ## Competitive Landscape
-- NetSetMan: Strong commercial reference for profile breadth, AutoSwitch conditions/status, admin-service elevation, and deployable settings. Learn from explicit profile priority/status, update evidence, and settings portability; avoid licensing/domain-management complexity and keyboard-shortcut workflows.
-- NETworkManager: Active OSS reference for a broad Windows network toolbox, encrypted profile files, package distribution, DHCP-server lookup demand, RDAP/WHOIS demand, and backup/restore requests. Learn from diagnostics breadth and release discipline; avoid a rewrite away from NetForge's portable PowerShell/LTSC advantage.
-- Simple IP Config, DNS Changer, and the PowerToys network preset request: Lightweight switchers confirm continued demand for fast adapter/IP/DNS presets. Learn from focused switching flows and visible preset state; avoid stale adapter lists, release-trust ambiguity, and hiding degraded states.
-- DNSCrypt Proxy, AdGuard `dnsproxy`, Control D `ctrld`, NextDNS CLI, YogaDNS, and DNS Jumper: Strong references for encrypted DNS, provider catalogs, resolver status, proxy lifecycle, and resolver benchmarking. Learn from delegating protocol churn to maintained resolvers and showing latency/freshness; avoid bundling unsigned proxy binaries or hiding stderr/service failures.
-- Portmaster and GlassWire: Adjacent app-policy tools show the value of app path visibility, persistent rules, status history, and unobtrusive alerts. Learn from policy drift visibility and support redaction; avoid becoming a full always-on firewall/traffic engine.
-- ManageEngine OpUtils: Commercial reference that treats DHCP, DNS, IPAM, rogue detection, and exports as paid operational visibility. Learn that DHCP lease/server identity is valuable even when NetForge should stay local and lightweight; avoid building centralized IPAM, credentials, or polling services.
-- Microsoft Windows APIs: NetSecurity interface filters, WFP, NetworkChange, DPAPI, Win32 network adapter configuration, optional DhcpServer cmdlets, and Network List Manager are the maintainable boundary. Prefer documented APIs over registry scraping, custom packet protocols, or unsupported network stack manipulation.
-- RDAP standards and IANA bootstrap data: RDAP provides JSON registration data for IP networks and autonomous systems. Learn from standardized, manual lookup flows; avoid automatic external enrichment during local diagnostics because target lookups can reveal user activity.
+
+Star counts and versions were read on 2026-12-23.
+
+**Octet** (7 stars, MIT, v0.4.3, 2026-12-15). Closest new rival.
+- Does well: asks the network whether an address is taken before applying it, pings the gateway and DNS afterward, supports several addresses, and elevates only for the change itself.
+- Learn: the conflict check and the check after applying.
+- Avoid: needing Npcap for the switch-port feature.
+
+**NetHop** (0 stars, MIT, v0.6.0 prerelease, 2026-10-23).
+- Does well: touches only what differs, rolls back the adapters it touched, keeps 10 history entries, and gives automations a cooldown and loop protection.
+- Learn: minimal-diff apply, and matching adapters by GUID, then MAC, then name.
+- Avoid: a background service before the core is stable.
+
+**NetFluss** (691 stars, GPL-3.0, v2.9, 2026-12-13).
+- Does well: DNS rules per Wi-Fi network that can be pinned to one access point because "an SSID alone is a weak key". It waits out captive portals and has a switch for each online lookup.
+- Learn: all three. Its closed issue #69 is a warning too, since its rules silently never ran when an unrelated option was off.
+- Avoid: copying code. It's GPL and NetForge is MIT.
+
+**NETworkManager** (9,094 stars, GPL-3.0, 2026.12.18.0, 2026-12-17).
+- Does well: breadth, release pace and documentation.
+- Learn: its users asked for several IPv4 addresses per profile (#157) and DHCP with static coexistence (#2264). Both shipped.
+- Avoid: competing on breadth. NetForge can't win that with one script.
+
+**Simple IP Config** (408 stars, last release 2.9.7, 2023-03-13).
+- Does well: small, fast, and still the name people recommend on r/PLC.
+- Learn: its open bugs are a test list. Adapters don't return to automatic (#60, #213) and the adapter list doesn't refresh after a network card is plugged in (#206).
+- Avoid: one address per profile, its most discussed request (#8, 15 comments).
+
+**dnsChanger** (1,382 stars, v3.0.0 prerelease, 2026-12-22).
+- Does well: a simple DNS-only switcher.
+- Learn: #74 (12 reactions) is a crash caused by the missing `wmic` tool, and #75 reports IPv6 DNS servers that stay behind.
+- Avoid: depending on tools Windows is removing.
+
+**DNS Hop** (148 stars, v2.4.10, 2026-12-14).
+- Does well: DNS benchmarks and one-click switching.
+- Learn: a user couldn't make sense of its leak test result (#5), so any verdict needs a plain explanation.
+- Avoid: a bare pass or fail badge.
+
+**SwitchHosts** (27,596 stars, v5.0.4-beta.2, 2026-12-18) and **Hosts File Editor** (1,276 stars, v1.5.2, 2026-07-14).
+- Do well: hosts groups and quick toggles.
+- Learn: SwitchHosts issues #656 and #622 report an emptied hosts file, the worst failure this feature has.
+- Avoid: rewriting lines the user didn't ask to change.
+
+**simplewall** (9,525 stars, 3.9.3 prerelease, 2026-12-20).
+- Does well: per-app firewall control.
+- Learn: per-app rules break when a program's path changes (#1727, 16 reactions). NetForge's app guard rules share that limit.
+- Avoid: becoming a firewall.
+
+**Network Profile Changer** (3 stars, v1.1.1, 2026-10-14).
+- Does well: aimed at controls technicians, with vendor presets and an address scan.
+- Learn: the audience is specific and named.
+- Avoid: aggressive scanning of control networks. r/PLC users report crashed controllers and robots.
+
+**NetSetMan** (commercial, 5.4.0, 2025-03-05).
+- Does well: the reference product. Several addresses per adapter, automatic switching on many conditions, and a service for non-admin users.
+- Learn: its free edition is for non-commercial use only. NetForge is MIT and free at work, which deserves a line in the README.
+- Avoid: gating basics by edition.
+
+**YogaDNS** (commercial, v1.51). Does per-hostname DNS rules well. Learn: show which rule answered. Avoid: a DNS proxy driver inside NetForge.
+
+**GlassWire** (commercial, Premium from $2.99 a month billed yearly). Does history and alerts well, and sells DNS and proxy change monitoring as a paid feature. Learn: "something changed your DNS" is worth money to people. Avoid: a resident monitor.
+
+**DNS Jumper** (freeware, v2.3, 2023-11-09) and **PingPlotter** (commercial, from $6.99 a month). Learn: apply the fastest resolver in one click, and make path history readable. Avoid: copying either in full.
+
+**Scripts** are the real incumbent. The top answer in the 2023 r/PLC thread is "make batch files", and the 2026 r/networking thread asking for a free NetSetMan alternative mostly got scripts as answers. NetForge has to beat a script on safety: conflict detection, rollback, and never applying to the wrong adapter.
+
+## Reported Issues
+
+The repository has no open or closed issues, no pull requests and no discussions as of 2026-12-23. With 9 stars and 25 downloads of the current release, that silence isn't evidence that the features work. The ping tools have been broken in the public build since at least v1.51.0 and nobody has reported it.
+
+Problems in other projects' trackers that NetForge shares or should test for:
+
+| Source | Report | NetForge status |
+| --- | --- | --- |
+| Simple IP Config #60, #213 | Adapter doesn't return to automatic | Never confirms the change took effect. Needs live validation with the cable unplugged |
+| Simple IP Config #206 | Adapter list is stale after a USB network card is added | Likely. The network change handler clears a cache but never refreshes the list (12350-12357) |
+| Simple IP Config #8, NETworkManager #157, #2264 | Several addresses, or static beside DHCP | Missing, and applying a static profile deletes the extra addresses |
+| dnsChanger #75 | IPv6 DNS stays behind | Likely when an IPv4-only preset follows an IPv6 one. Needs live validation |
+| SwitchHosts #656, #622, PowerToys #39856 | Hosts file emptied or damaged | Keeps unmanaged lines, but damages non-ASCII characters (Verified) |
 
 ## Security, Privacy, and Reliability
-- Verified: `Invoke-ValidateDoqProxy` and `Invoke-StartDoqProxy` validate `--version` and start an operator-selected `dnsproxy.exe` path (`NetForge.ps1:7896-7962`), but do not record file hash/publisher/modified time, capture stdout/stderr, watch health after launch, or export proxy session evidence.
-- Verified: `Save-AppSetting` writes atomically and keeps a transient backup (`NetForge.ps1:8991-9037`), but settings have no explicit schema version, validator, migration ledger, or quarantine path for corrupt/unknown settings as endpoint policy, protected secrets, routing policies, UI theme, compact mode, and locale state accumulate.
-- Verified: `Export-AllConfiguration` writes raw `Profiles = Get-Profiles` and `DnsPresets = $script:DnsPresets` to JSON (`NetForge.ps1:13603-13623`); diagnostics export has redaction, but configuration export/import still need explicit full-backup vs shareable-redacted modes and import preview/rollback confidence.
-- Verified: `README.md:161-163` still has a `## Screenshots` "Coming soon" section while `README.md:23` references `screenshot.png`; the screenshot is stale relative to v1.51.0 and `tools\New-NetForgeReleasePackage.ps1:111` packages it.
-- Verified: GitHub release v1.51.0 was published on 2026-06-30 with `NetForge-v1.51.0.zip` and `.sha256` assets, but the app has no release/checksum verification flow and README still requires manual checksum comparison.
-- Verified: adapter details show DHCP enabled/server state only (`NetForge.ps1:4969-4972`) and omit lease obtained/expires/remaining time, server MAC from neighbor cache, and optional domain-authorized DHCP comparison.
-- Verified: auto-apply currently matches profile metadata through SSID/gateway-style signatures (`NetForge.ps1:10137-10235`) and subscribes to `NetworkChange` events (`NetForge.ps1:10291-10323`), but it does not expose Network List Manager network identity/category as a match source.
-- Verified: local feature paths depend on cmdlets/modules/tools that can vary by Windows edition and session, yet there is no up-front capability matrix; a live PowerShell 5.1 check in this environment could not resolve `Get-FileHash`, reinforcing the need for preflight plus fallback hashing.
-- Verified: QRCoder.dll is version 1.8.0.0 and zxing.dll is version 0.16.11.0; GitHub Advisory API queries for `QRCoder` and `ZXing.Net` returned no NuGet advisories, but there is no local manifest gate to detect binary/license/source drift.
-- Missing guardrails: external proxy trust/session logs, settings schema migrations, configuration export privacy/preview, capability preflight, release visual smoke, in-app release verification, dependency/advisory gates, DHCP lease/server identity reporting, Network List Manager match evidence, manual DNS benchmark history, manual RDAP/ASN privacy gating, and targeted PSScriptAnalyzer baselines.
-- Recovery and rollback needs: IP/DNS/profile rollback exists; remaining recovery gaps are settings migration/quarantine, configuration import preview/undo confidence, DoQ proxy failure diagnosis, package/update verification, and clearer DHCP/server mismatch evidence before users reset adapters.
+
+**Result handlers can't reach the app's state (Verified).** A script block returned by `GetNewClosure()` is bound to its own dynamic module, so `$script:` inside it isn't the app's `$script:`. Writes vanish and reads return nothing. Of the 33 `GetNewClosure()` calls, 19 use `$script:`.
+- Ran and failed: Ping Test (6586), Latency Histogram (6904), Continuous Ping (6981, 7011), DNS Lookup (7248), Network Tools Ping (13889), MTR (14117), Reachability Wizard (14622), Port Scan (14746).
+- The connection status bar (5720) refreshes once and then never again. This one is new in v1.58.0 (commit `fbec56b`) and works in v1.51.0.
+- Same pattern, not run (Likely): MAC restart (4855), Wi-Fi scan (6184), Wi-Fi connect (6370), public IP (6507), speed test (7141), DNS benchmark (7525), release check (7694), traceroute (13929), RDAP (15433).
+- v1.51.0 was run as well. Ping Test, Network Tools Ping and Continuous Ping fail there the same way.
+- There's a second failure on top of this. When a script is started as `.\NetForge.ps1` from a prompt that's already elevated (README line 209), a closure can't find the script's functions either, so it stops at the first call to one. A small test script confirmed this. NetForge itself wasn't started that way (Likely).
+- Fix that works (Verified on a real `DispatcherTimer` with the script started by `-File`, by the call operator and dot-sourced): a plain handler without `GetNewClosure()`, its state in the timer's `Tag`, and the timer taken from the event's sender argument.
+
+**One-shot timers that never stop (Verified for restore, Likely for the other two).** The timers at 3889, 12122 and 12519 have the opposite problem: no closure, so `$refreshTimer` is gone by the time the tick runs and `Stop()` hits nothing. One restore called `Update-AdapterDisplay` 10 times in 5.2 seconds. Every apply leaves another timer that queries the adapter twice a second on the UI thread and overwrites whatever the user is typing in the IP editor.
+
+**The IP editor keeps the previous adapter's address (Verified).** `Update-AdapterDisplay` (5354) doesn't clear the fields when the newly selected adapter has no IPv4 address. Switching from an adapter at 10.10.10.5/16 to an empty one left 10.10.10.5, the mask, the gateway and the Static choice in place. Clicking Apply would then put the first adapter's address on the second.
+
+**DNS presets that point at the wrong place (Verified).**
+- `Freenom World` (80.80.80.80, 80.80.81.81) still answers, but both addresses were registered to CheckMe S.r.l., San Marino, on 2026-09-16. Anyone using this preset now sends their DNS to a company they didn't choose.
+- `Alternate DNS` lists 76.76.19.19, which is registered to Twingate Inc. The provider now documents other addresses.
+- `Mullvad DNS`: the public service ended on 2026-11-02, and its addresses never accepted plain DNS.
+- `UncensoredDNS` and `LibreDNS` document encrypted DNS only, while the catalog offers them as plain DNS.
+- `FreeDNS`: its domain is for sale. `FreeDNS` and `puntCAT` gave no answer on 2026-12-23.
+
+**Diagnostics export (Verified).** `ConvertTo-DiagnosticsRedactedText` (15644) runs text patterns over finished JSON. The network path pattern also matches the doubled backslashes in ordinary paths, and the result no longer parses. `ProxyBypass` isn't redacted. SSIDs are redacted only when a saved profile names them, and the auto-apply log holds SSID, gateway and MAC address (Likely).
+
+**Applying a static address (Likely).** `Invoke-AdapterIPTarget` (4224) deletes every existing IPv4 address and default route, then adds one address. Extra addresses go without warning, and if the add fails the adapter is left with none until the rollback runs. Windows reports a duplicate through the `AddressState` value of `Get-NetIPAddress`, and NetForge never reads it.
+
+**Rollback (Likely).** The snapshot is one variable in memory (170, 3700). It's lost if the app closes, and nothing reverts by itself when a change cuts off a remote session.
+
+**Resets (Likely).** `Invoke-NetworkReset` (13844) runs `netsh advfirewall reset` without a backup, although the command takes `export <file>` for exactly that.
+
+**Hosts file (Verified on a temp file).** `Save-HostsGroups` (14996) writes ASCII, so `é` in a user's own comment became `??`. It replaces the file with `File.Copy`, which isn't atomic, while the profile and settings writers already use `File.Replace` (10401, 10747).
+
+**DNS over HTTPS probe (Verified).** `Invoke-DohHealthProbe` (8896) uses `HttpWebRequest`, which speaks only HTTP/1.x. Quad9 retired DoH over HTTP/1.1 on 2025-12-15, and both Quad9 and Hurricane Electric answered 505. Windows' built-in `Windows.Web.Http.HttpClient` got HTTP/2 and 200 from all four servers tried, from the same PowerShell version and with nothing installed.
+
+**DNS benchmark (Verified).** Line 7521 passes the server list nested one level too deep, so three presets came back as one failed row. `Format-DnsBenchmarkReport` (7400) then sorts on average time alone and named a server with 100% failures "Fastest" at 0 ms. The benchmark also stops at the first 15 presets of the 36 that have addresses, without saying so.
+
+**Encrypted DNS claims (Needs live validation).** NetForge registers a DoH template or DoT host and treats matching English `netsh` text as success (8611, 8669). It doesn't check whether Windows uses it. Microsoft's DoT post also requires `netsh dns add global dot=yes`. A third-party script author reports that a per-interface `DohFlags` value is needed too, which conflicts with Microsoft's description.
+
+**Running elevated.**
+- `Resolve-DoqProxyPath` (9160) falls back to searching `PATH`, and `Get-DoqProxyTrustReport` (9214) then runs what it finds with administrator rights.
+- dnsproxy has five published advisories, one medium and four low, all fixed by v0.83.1. NetForge gives no version warning. The latest version is v0.87.1 (2026-12-07).
+- Administrator Protection arrived with KB5120998. It's off by default, but Microsoft's security baselines turn it on from October 2026. It runs elevated apps under a separate hidden account with its own profile. NetForge's settings, HKCU proxy values and mapped drives would then belong to that account (Needs live validation).
+- `Set-MappedDriveState` (10139) disconnects every mapped drive that isn't in the profile. Drives mapped by an elevated process don't show up in the user's normal session.
+
+**Privacy defaults.** `Update-PublicIP` runs at startup and `PublicIpLookupEnabled` defaults to on (135). The same switch also controls the DNS benchmark (7426), the release check (7643) and RDAP (15343), so turning off one turns off all four.
+
+**Schedules (Likely).** `Test-ProfileScheduleDue` (9653) is true only during the exact minute, and only while NetForge is running. A PC that was asleep at that minute skips the change without a message.
+
+**Wi-Fi.** The parsers read English `netsh wlan` text, and German Windows prints `Funktyp`, `Kanal` and `Authentifizierung` instead. With location services off, `netsh wlan show networks` prints a permission message instead of networks (Verified on Windows 11), and nothing in NetForge looks for it.
 
 ## Architecture Assessment
-- Verified: `NetForge.ps1` is 14,028 lines with 363 top-level functions; `tests\NetForge.Tests.ps1` is 1,908 lines with 91 Pester `It` blocks. This is still workable for a portable release, but feature risk is now dominated by single-file coupling unless pure helpers move behind source-module boundaries that still emit one release script.
-- Verified: `PSScriptAnalyzerSettings.psd1:2-10` excludes state-changing, unused, approved-verb, singular-noun, and runspace-scope rules. Current local checks can stay green while new regressions are hidden unless suppressions become a ratcheted baseline by rule/function/pattern.
-- Verified: theme and compact controls are live (`NetForge.ps1:1540-1542`, `NetForge.ps1:3077-3302`) and static accessibility metadata is tested, but there is no rendered UIA/theme/compact smoke proving each major tab still loads after rapid UI growth.
-- Verified: i18n has `strings/en-US.json` and `strings/es-ES.json` with parity tests, and settings can load `UiLocale` (`NetForge.ps1:560-568`), but there is no GUI locale selector or operator-readable locale coverage report.
-- Verified: DNS catalog hash validation exists in `tools\Test-NetForge.ps1:12-67`, but there is no freshness tool comparing provider endpoints/capabilities to provider docs or regenerating the sidecar safely after intentional edits.
-- Verified: release packaging validates current zip/sha naming when `dist` exists (`tools\Test-NetForge.ps1:110-122`), but does not fail on stale screenshot-visible version or prove the packaged UI launches.
-- Refactor candidates: extract pure helpers for settings schema/migration, protected settings, profile store, DNS catalog, DoQ proxy command/session planning, app guard policy, diagnostics/config export, capability preflight, DHCP inspection, Network List Manager identity, RDAP parsing, DNS benchmarking, and release metadata into source modules while preserving `NetForge.ps1` as generated output.
-- Test gaps: no DoQ process-log tests, no settings migration/corruption tests, no config export privacy/import-preview tests, no capability preflight matrix tests, no rendered screenshot/UIA smoke, no DNS catalog freshness/advisory gate, no DHCP lease/authorized-server tests, no Network List Manager match tests, and no RDAP/bootstrap or DNS benchmark formatting tests.
-- Documentation gaps: README screenshot section is stale, screenshot asset is stale, release docs do not distinguish unsigned local packages from signed packages when a certificate is available, and manual checksum verification is not mirrored in-app.
+
+- **Size.** `NetForge.ps1` has 16,348 lines and 412 functions, up from 362 at v1.51.0. The module split is already on the blocked list. Until then, the best step is fewer copies of the same pattern.
+- **One async runner.** The code sets up 30 `DispatcherTimer` objects by hand. Replace the job-and-poll copies with one helper that takes the work, a state hashtable kept in the timer's `Tag`, and the name of a completion function. That removes both timer bugs and gives tests one place to hook in.
+- **One DNS catalog.** The providers exist twice, in `dns-providers.json` and in the embedded table (about 790 to 935). Every fix has to be made in both. Generate the embedded table from the JSON when packaging.
+- **One apply transaction.** Address, DNS, route and proxy changes should share one path: snapshot, apply, verify, then keep or roll back.
+- **One Wi-Fi provider.** Move SSID, band, radio and security reads to the native WLAN API and drop the text parsers.
+- **Dead or unwired code.** Nothing in the app calls `Get-ConfigExportManifest`, `Get-ProfileImportPreview`, `Format-ImportPreviewReport`, `Test-NetworkListManagerMatch`, `Get-DynamicLocalizationKeyList`, `Resolve-CompactModeSetting`, `Select-RdapBootstrapEndpoint` or `Format-AppRoutingRuleRows`. The first four are features the changelog lists as shipped in v1.53.0.
+- **Test gaps.** The Pester suite tests helpers and planners. It never runs a background job through to its result handler, which is how 19 broken handlers passed. Tests against loopback targets would cover them without touching the network configuration.
+- **Text files.** `Read-StringResourceFile` (976) and `Get-ProfileImportRecords` (9796) read UTF-8 files without naming the encoding. Windows PowerShell 5.1 then assumes the ANSI code page, so Spanish accents turn into garbage.
+- **Test tooling.** `tools/Test-NetForge.ps1:167` accepts any Pester from 5.0 up and now loads 6.x if it's installed. The suite hasn't been confirmed on 6.
+- **Documentation drift.** The README says "Coming soon" under Screenshots, claims "40+" presets (the catalog has 36 plus DHCP) and still lists Mullvad and Alternate DNS.
+
+**Coverage check.** Security, accessibility, localization, logging, testing, docs, distribution, offline use, migration and upgrades each have a finding above or a roadmap item. Plugins, mobile and multi-user or fleet management are left out on purpose (see Rejected Ideas).
 
 ## Rejected Ideas
-- Full standard-user helper service now: blocked by the local absence of a code-signing certificate and already separated in `Roadmap_Blocked.md`; do not duplicate it in active `ROADMAP.md`.
-- Keyboard shortcuts for profile apply: rejected by global project rules; keep visible tray, CLI, and profile controls instead.
-- Bundling `dnsproxy.exe`: rejected because protocol proxy binaries need their own update/security lifecycle; NetForge should validate and supervise an operator-provided binary.
-- Direct in-script DoQ/ODoH/DNSCrypt resolver implementation: rejected because proxy edge cases are already handled better by dnsproxy, ctrld, dnscrypt-proxy, and NextDNS.
-- Central DHCP/IPAM monitoring: rejected because commercial-scope polling, credentials, AD integration, alerts, and exports are a different product; NetForge should expose local lease/server identity and optional authorized-server comparison only.
-- Automatic RDAP enrichment during reachability, port scan, or DNS lookup: rejected because it would leak diagnostic targets to external services; keep RDAP/ASN lookup manual and endpoint-policy gated.
-- Full always-on traffic firewall/IDS: rejected because Portmaster and GlassWire are purpose-built for that; NetForge should remain an operator network configuration and diagnostics utility.
-- Cloud multi-user/fleet management: weak fit for a local admin tool and would create credential, tenancy, and privacy obligations that the current product does not need.
-- Mobile companion app: weak fit; QR/profile import-export already covers the useful transfer workflow.
-- Plugin ecosystem: premature for a single-file elevated PowerShell tool; stabilize module boundaries and release build generation first.
-- Rewrite in C#/.NET: not recommended because NetForge's differentiator is a portable PowerShell 5.1 tool that works on LTSC without a new runtime install.
-- Dependabot/Renovate or GitHub Actions: rejected by repository policy; dependency, advisory, build, and release checks must stay local.
+
+- **Keyboard shortcuts**: product rule, and already recorded in the blocked list.
+- **Switch and port discovery over LLDP or CDP** (NETworkManager #196, Octet): Octet needs the Npcap driver for it. Worth another look only if `pktmon` alone can capture those frames.
+- **Full subnet scanner** (Network Profile Changer, r/PLC 1tvneel): users report crashed controllers and robots. The roadmap has a slow, ARP-only address finder instead.
+- **DNS leak test** (DNS Hop #5): needs an outside service, and users misread the result.
+- **Per-hostname DNS rules** (YogaDNS): needs a resident DNS proxy or driver.
+- **Always-on firewall or change monitor** (simplewall, GlassWire): a different product.
+- **Bundling dnsproxy**: shifts its security updates onto NetForge. Keep it user-supplied.
+- **DoQ, ODoH or DNSCrypt inside the script**: no Windows PowerShell 5.1 support without new native dependencies.
+- **Automatic RDAP lookups and a central address plan**: privacy cost for the first, server product for the second.
+- **Cloud sync, fleet management and a mobile app**: no request found anywhere in this pass.
+- **Plugin system**: premature with no outside contributors.
+- **C# rewrite**: the defects found here are fixable in place.
+- **Submitting to awesome-windows now**: its submission criteria ask for at least 100 stars.
 
 ## Sources
-Competitors, community, and adjacent tools:
-- https://www.netsetman.com/en/help
+
+**Open source projects**
+- https://github.com/octet-app/octet
+- https://github.com/octet-app/octet/releases
+- https://github.com/agateeno/net-hop
+- https://github.com/rana-gmbh/NetFluss
 - https://github.com/BornToBeRoot/NETworkManager
-- https://github.com/BornToBeRoot/NETworkManager/issues/3305
-- https://github.com/BornToBeRoot/NETworkManager/issues/3348
-- https://github.com/BornToBeRoot/NETworkManager/issues/2700
-- https://github.com/microsoft/PowerToys/issues/42029
 - https://github.com/KurtisLiggett/Simple-IP-Config
 - https://github.com/DnsChanger/dnsChanger-desktop
-- https://github.com/DNSCrypt/dnscrypt-proxy
-- https://github.com/AdguardTeam/dnsproxy
-- https://github.com/Control-D-Inc/ctrld
-- https://github.com/nextdns/nextdns
-- https://www.yogadns.com/docs/
+- https://github.com/center2055/DNS-Hop
+- https://github.com/oldj/SwitchHosts
+- https://github.com/scottlerch/HostsFileEditor
+- https://github.com/henrypp/simplewall
+- https://github.com/rmzncakir/network-profile-changer
+- https://github.com/helgeklein/Win-DNS-DoH-PoSh
+
+**Issue reports**
+- https://github.com/rana-gmbh/NetFluss/issues/69
+- https://github.com/BornToBeRoot/NETworkManager/issues/157
+- https://github.com/BornToBeRoot/NETworkManager/issues/196
+- https://github.com/BornToBeRoot/NETworkManager/issues/2264
+- https://github.com/BornToBeRoot/NETworkManager/issues/3053
+- https://github.com/KurtisLiggett/Simple-IP-Config/issues/8
+- https://github.com/KurtisLiggett/Simple-IP-Config/issues/60
+- https://github.com/KurtisLiggett/Simple-IP-Config/issues/206
+- https://github.com/KurtisLiggett/Simple-IP-Config/issues/213
+- https://github.com/DnsChanger/dnsChanger-desktop/issues/74
+- https://github.com/DnsChanger/dnsChanger-desktop/issues/75
+- https://github.com/center2055/DNS-Hop/issues/5
+- https://github.com/oldj/SwitchHosts/issues/622
+- https://github.com/oldj/SwitchHosts/issues/656
+- https://github.com/henrypp/simplewall/issues/1727
+- https://github.com/microsoft/PowerToys/issues/43
+- https://github.com/microsoft/PowerToys/issues/39856
+
+**Commercial and freeware**
+- https://www.netsetman.com/en/freeware
+- https://www.netsetman.com/en/pro
+- https://www.netsetman.com/en/version
+- https://yogadns.com/
+- https://www.glasswire.com/pricing/
 - https://www.sordum.org/7952/dns-jumper-v2-3/
-- https://www.glasswire.com/features/
-- https://github.com/safing/portmaster
-- https://www.manageengine.com/products/oputils/dhcp-monitoring.html
-- https://github.com/cslev/awesome-network-analysis
+- https://www.pingplotter.com/products/
 
-Standards and platform APIs:
-- https://learn.microsoft.com/en-us/powershell/module/netsecurity/new-netfirewallrule
-- https://learn.microsoft.com/en-us/powershell/module/netsecurity/get-netfirewallinterfacefilter
-- https://learn.microsoft.com/en-us/dotnet/api/system.net.networkinformation.networkchange.networkaddresschanged
-- https://learn.microsoft.com/en-us/dotnet/api/system.security.cryptography.protecteddata
-- https://learn.microsoft.com/en-us/windows/win32/cimwin32prov/win32-networkadapterconfiguration
-- https://learn.microsoft.com/en-us/powershell/module/dhcpserver/get-dhcpserverindc?view=windowsserver2025-ps
-- https://www.rfc-editor.org/rfc/rfc9250
-- https://www.rfc-editor.org/rfc/rfc9083
-- https://data.iana.org/rdap/
+**Curated lists**
+- https://github.com/awesome-foss/awesome-sysadmin
+- https://github.com/0PandaDEV/awesome-windows
+- https://github.com/Axorax/awesome-free-apps
 
-Dependency, tooling, and advisories:
-- https://github.com/Shane32/QRCoder/releases/tag/v1.8.0
-- https://github.com/micjahn/ZXing.Net/releases/tag/v0.16.11.0
-- https://github.com/advisories?query=ecosystem%3Anuget
+**Community**
+- https://old.reddit.com/r/PLC/comments/10q7a2e/
+- https://old.reddit.com/r/PLC/comments/1tvneel/
+- https://old.reddit.com/r/PLC/comments/1u4fnv1/
+- https://old.reddit.com/r/sysadmin/comments/1rj102u/
+- https://old.reddit.com/r/networking/comments/1xe6b03/
+- https://superuser.com/questions/679134/add-a-static-ip-alias-to-a-dhcp-interface-on-windows-8-and-above
+
+**Standards and research**
+- https://www.rfc-editor.org/rfc/rfc5227
+- https://www.rfc-editor.org/rfc/rfc8484
+- https://www.w3.org/WAI/WCAG22/Understanding/contrast-minimum.html
+- https://www.w3.org/WAI/WCAG22/Understanding/focus-visible.html
+- https://arxiv.org/abs/1907.08089
+
+**Platform documentation**
+- https://learn.microsoft.com/en-us/dotnet/api/system.management.automation.scriptblock.getnewclosure
+- https://mdgrs.hashnode.dev/scriptblock-and-sessionstate-in-powershell
+- https://learn.microsoft.com/en-us/powershell/module/microsoft.powershell.core/about/about_character_encoding?view=powershell-5.1
+- https://learn.microsoft.com/en-us/powershell/module/nettcpip/get-netipaddress?view=windowsserver2025-ps
+- https://learn.microsoft.com/en-us/powershell/module/nettcpip/new-netipaddress?view=windowsserver2025-ps
+- https://learn.microsoft.com/en-us/windows-server/administration/windows-commands/netsh-interface
+- https://learn.microsoft.com/en-us/windows-server/administration/windows-commands/netsh-advfirewall
+- https://learn.microsoft.com/en-us/windows-server/networking/dns/doh-client-support
+- https://learn.microsoft.com/en-us/dotnet/api/system.net.httpwebrequest.protocolversion?view=netframework-4.8.1
+- https://learn.microsoft.com/en-us/uwp/api/windows.web.http.httpclient?view=winrt-26100
+- https://learn.microsoft.com/en-us/windows/win32/fileio/moving-and-replacing-files
+- https://learn.microsoft.com/en-us/windows/win32/wininet/option-flags
+- https://learn.microsoft.com/en-us/windows/win32/nativewifi/wi-fi-access-location-changes
+- https://learn.microsoft.com/en-us/windows/win32/nativewifi/dot11-phy-type
+- https://learn.microsoft.com/en-us/windows/win32/api/netlistmgr/nn-netlistmgr-inetwork
+- https://learn.microsoft.com/en-us/dotnet/desktop/wpf/advanced/styling-for-focus-in-controls-and-focusvisualstyle
+- https://learn.microsoft.com/en-us/troubleshoot/windows-client/networking/mapped-drives-not-available-from-elevated-command
+- https://learn.microsoft.com/en-us/windows/security/application-security/application-control/administrator-protection/
+- https://support.microsoft.com/en-us/windows/security/threat-malware-protection/smart-app-control-frequently-asked-questions
+- https://techcommunity.microsoft.com/blog/networkingblog/dns-over-tls-available-to-windows-insiders/3565859
+- https://www.johnlose.de/2018/08/wifi-diagnose-mit-windows-10-bordmitteln-wlan-support-verbindung/
+
+**DNS providers and registries**
+- https://rdap.db.ripe.net/ip/80.80.80.80
+- https://rdap.db.ripe.net/ip/80.80.81.81
+- https://rdap.arin.net/registry/ip/76.76.19.19
+- https://alternate-dns.com/setup.html
+- https://mullvad.net/en/help/dns-over-https-and-dns-over-tls
+- https://blog.uncensoreddns.org/dns-servers/
+- https://libredns.gr/
+- https://freedns.zone/en/
+- https://quad9.net/news/blog/doh-http-1-1-retirement/
+- https://quad9.net/news/blog/quad9-service-deactivation-in-france/
+- https://quad9.net/service/service-addresses-and-features/
+- https://docs.controld.com/docs/free-dns
+- https://cleanbrowsing.org/filters
+- https://itdaily.com/blogs/network/cloudflare-opendns-belgium-dns/
+
+**Dependencies, advisories and signing**
+- https://github.com/AdguardTeam/dnsproxy/security/advisories
+- https://github.com/AdguardTeam/dnsproxy/releases
+- https://github.com/Shane32/QRCoder/releases
+- https://github.com/Shane32/QRCoder/pull/728
+- https://github.com/micjahn/ZXing.Net/releases
+- https://github.com/pester/Pester/releases
+- https://signpath.org/terms
+- https://docs.signpath.io/artifact-configuration/reference
 
 ## Open Questions
-None for active roadmap prioritization. Code-signing certificate availability remains the blocker for the already-separated standard-user helper service.
+
+- Does Windows 11 use a registered DoH or DoT server once `autoupgrade=yes` is set, or does it also need the per-interface `DohFlags` value? This decides how the encrypted DNS item is built. Answer it with a packet capture on a test machine.
+- Would SignPath Foundation accept NetForge? Its terms exclude tools for "identifying unprotected network ports", and NetForge has a port scanner. This blocks signing, and the standard-user helper with it.
