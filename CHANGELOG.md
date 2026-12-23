@@ -19,6 +19,12 @@ All notable changes to NetForge will be documented in this file.
 - Fixed: UncensoredDNS and LibreDNS only offer encrypted DNS, so their presets now fill in the DoH and DoT details and can't be applied until DoH is registered without a plain DNS fallback.
 - Fixed: The DNS catalog loads from a copy downloaded from GitHub. Its hash only matched files with Windows line endings, so downloads quietly used the older built-in presets.
 - Fixed garbled accents in Spanish text and in profile names. Profile, settings, language and Wi-Fi profile files saved as plain UTF-8 now read correctly on Windows PowerShell 5.1, with or without a byte order mark.
+- Fixed NetForge closing itself when you minimized it or chose Hide Window. It now stays in the system tray and opens again from there.
+- Fixed an adapter being left disabled if you closed NetForge while a MAC address change was restarting it.
+- Fixed auto-apply matching the Wi-Fi network you just left, which could apply the old network's profile to the new one.
+- Fixed a slow ping, traceroute or RDAP lookup replacing the result of a tool you started after it.
+- A speed test against a server that stops responding now gives up after 15 seconds. Closing the window no longer waits for running scans or leaves a hidden process behind.
+- Error messages from background tools now show the actual problem without PowerShell's wrapper text around it.
 
 ## [v1.58.1] - 2026-09-28
 

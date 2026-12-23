@@ -147,6 +147,8 @@ $script:SpeedTestRunning = $false
 $script:WifiScanRunning = $false
 $script:WifiNetworks = @()
 $script:WifiInterfaceName = $null
+$script:DiagOutputRun = 0
+$script:SpeedTestRequest = $null
 $script:CachedWlanInterfaceOutput = $null
 $script:CachedWlanInterfaceOutputTimestamp = [datetime]::MinValue
 $script:WlanInterfaceCacheTtlSec = 60
@@ -3235,7 +3237,7 @@ function Complete-BackgroundWork {
     try {
         $result = @($work.PowerShell.EndInvoke($work.Handle))
     } catch {
-        $errorMessage = $_.Exception.Message
+        $errorMessage = $_.Exception.GetBaseException().Message
     } finally {
         $work.PowerShell.Dispose()
     }
@@ -7078,6 +7080,7 @@ function Complete-SpeedTest {
     param($Result, [string]$ErrorMessage, [hashtable]$State)
 
     $script:SpeedTestRunning = $false
+    $script:SpeedTestRequest = $null
     $script:btnSpeedTest.IsEnabled = $true
     $script:btnSpeedTest.Content = Get-UiString -Key "button.speedTest.idle" -DefaultValue "Speed Test"
 
@@ -7130,20 +7133,25 @@ function Invoke-SpeedTest {
     $script:txtSpeedSize.Text = "..."
     $script:txtSpeedTime.Text = "..."
 
+    # The window keeps the request so closing can abort a stalled download.
+    $script:SpeedTestRequest = [System.Net.WebRequest]::Create([string]$endpoint.Url)
+    $script:SpeedTestRequest.UserAgent = "NetForge/$script:AppVersion"
+    $script:SpeedTestRequest.Timeout = 15000
+    $script:SpeedTestRequest.ReadWriteTimeout = 15000
+
     $ps = [PowerShell]::Create()
     $null = $ps.AddScript({
         param(
-            [string]$Url,
-            [string]$AppVersion
+            [System.Net.HttpWebRequest]$Request,
+            [string]$Url
         )
 
-        $wc = $null
+        $response = $null
+        $data = New-Object System.IO.MemoryStream
         try {
-            $wc = New-Object System.Net.WebClient
-            $wc.Headers.Add("User-Agent", "NetForge/$AppVersion")
-
             $sw = [System.Diagnostics.Stopwatch]::StartNew()
-            $data = $wc.DownloadData($Url)
+            $response = $Request.GetResponse()
+            $response.GetResponseStream().CopyTo($data)
             $sw.Stop()
 
             $sizeBytes = $data.Length
@@ -7162,13 +7170,14 @@ function Invoke-SpeedTest {
         } catch {
             return [pscustomobject]@{
                 Success = $false
-                Error = $_.Exception.Message
+                Error = $_.Exception.GetBaseException().Message
                 Endpoint = $Url
             }
         } finally {
-            if ($wc) { $wc.Dispose() }
+            if ($response) { $response.Dispose() }
+            $data.Dispose()
         }
-    }).AddArgument($endpoint.Url).AddArgument($script:AppVersion)
+    }).AddArgument($script:SpeedTestRequest).AddArgument($endpoint.Url)
 
     Start-BackgroundWork -PowerShell $ps -OnCompleted 'Complete-SpeedTest' -IntervalMilliseconds 500
 }
@@ -11642,7 +11651,7 @@ function Get-Profiles {
     if (Test-Path $script:ProfilesPath) {
         Get-ChildItem -Path $script:ProfilesPath -Filter "*.json" | ForEach-Object {
             try {
-                $content = Get-Content $_.FullName -Raw | ConvertFrom-Json
+                $content = Get-Content -Raw -LiteralPath $_.FullName -Encoding UTF8 | ConvertFrom-Json
                 $validation = Get-ProfileValidationResult -ProfileData $content
                 if ($validation.IsValid) {
                     $profiles += $validation.Profile
@@ -12349,14 +12358,22 @@ function Invoke-PendingNetworkChange {
     }
 
     Clear-CachedNetAdapterList
+    $script:CachedWlanInterfaceOutput = $null
     Invoke-AutoApplyProfile -Trigger $trigger
     [void](Invoke-AppRoutingPolicyRepair -Trigger $trigger)
+}
+
+function Remove-NetworkChangeSubscription {
+    Get-EventSubscriber | Where-Object { $_.SourceIdentifier -like "NetForge.Network*Changed" } | Unregister-Event
+    Get-Event | Where-Object { $_.SourceIdentifier -like "NetForge.Network*Changed" } | Remove-Event
 }
 
 function Register-NetworkChangeAutoApply {
     if ($script:NetworkChangeSubscribed) { return }
 
     try {
+        # Subscriptions belong to the PowerShell session, so an earlier run can have left some behind.
+        Remove-NetworkChangeSubscription
         # Windows raises these on a thread-pool thread, where a script block handler has no runspace
         # and the exception ends the process. Queue them instead and read the queue on the UI thread.
         foreach ($eventName in "NetworkAddressChanged", "NetworkAvailabilityChanged") {
@@ -12369,8 +12386,8 @@ function Register-NetworkChangeAutoApply {
         $script:NetworkChangeSubscribed = $true
         Write-OperationLog -Action "Profile auto-apply events" -Result "Subscribed" -Detail "NetworkChange handlers registered"
     } catch {
-        $script:NetworkChangeSubscribed = $false
         Write-OperationLog -Action "Profile auto-apply events" -Result "Failed" -Detail $_.Exception.Message
+        Remove-NetworkChangeSubscription
         Update-Status "Network change event subscription failed; timer fallback remains active" -Type Warning
     }
 }
@@ -12380,7 +12397,7 @@ function Unregister-NetworkChangeAutoApply {
 
     try {
         $script:NetworkChangeTimer.Stop()
-        Get-EventSubscriber | Where-Object { $_.SourceIdentifier -like "NetForge.Network*Changed" } | Unregister-Event
+        Remove-NetworkChangeSubscription
         Write-OperationLog -Action "Profile auto-apply events" -Result "Unsubscribed" -Detail "NetworkChange handlers removed"
     } catch {
         Write-OperationLog -Action "Profile auto-apply events" -Result "UnsubscribeWarning" -Detail $_.Exception.Message
@@ -13844,6 +13861,7 @@ function Invoke-NetworkReset {
 function Complete-Ping {
     param($Result, [string]$ErrorMessage, [hashtable]$State)
 
+    if ($State.Run -ne $script:DiagOutputRun) { return }
     if ($ErrorMessage) {
         $script:txtDiagOutput.Text = "Ping failed: $ErrorMessage"
         Update-Status "Ping failed" -Type Warning
@@ -13866,6 +13884,7 @@ function Invoke-Ping {
     }
 
     Update-Status "Pinging $target..."
+    $script:DiagOutputRun++
     $script:txtDiagOutput.Text = "Pinging $target...`n"
 
     $ps = [PowerShell]::Create()
@@ -13873,12 +13892,13 @@ function Invoke-Ping {
         param($t)
         ping -n 4 $t 2>&1
     }).AddArgument($target)
-    Start-BackgroundWork -PowerShell $ps -OnCompleted 'Complete-Ping' -IntervalMilliseconds 500 -TimeoutSeconds 60
+    Start-BackgroundWork -PowerShell $ps -OnCompleted 'Complete-Ping' -State @{ Run = $script:DiagOutputRun } -IntervalMilliseconds 500 -TimeoutSeconds 60
 }
 
 function Complete-Traceroute {
     param($Result, [string]$ErrorMessage, [hashtable]$State)
 
+    if ($State.Run -ne $script:DiagOutputRun) { return }
     if ($ErrorMessage) {
         $script:txtDiagOutput.Text = "Traceroute failed: $ErrorMessage"
         Update-Status "Traceroute failed" -Type Warning
@@ -13901,6 +13921,7 @@ function Invoke-Traceroute {
     }
 
     Update-Status "Running traceroute to $target..."
+    $script:DiagOutputRun++
     $script:txtDiagOutput.Text = "Tracing route to $target...`n(This may take a moment)`n"
 
     $ps = [PowerShell]::Create()
@@ -13908,7 +13929,7 @@ function Invoke-Traceroute {
         param($t)
         tracert -d -h 15 $t 2>&1
     }).AddArgument($target)
-    Start-BackgroundWork -PowerShell $ps -OnCompleted 'Complete-Traceroute' -IntervalMilliseconds 500 -TimeoutSeconds 120
+    Start-BackgroundWork -PowerShell $ps -OnCompleted 'Complete-Traceroute' -State @{ Run = $script:DiagOutputRun } -IntervalMilliseconds 500 -TimeoutSeconds 120
 }
 
 function New-MtrHopRecord {
@@ -14139,6 +14160,7 @@ function Toggle-MtrTrace {
     $script:MtrRunning = $true
     $script:MtrProbeRunning = $false
     $script:btnMtrTrace.Content = Get-UiString -Key "button.mtr.stop" -DefaultValue "Stop MTR"
+    $script:DiagOutputRun++
     $script:txtDiagOutput.Text = "Starting MTR-style trace to $target..."
     Update-Status "MTR trace running to $target..."
     Write-OperationLog -Action "MTR trace" -Result "Started" -Detail "Target=$target"
@@ -14408,6 +14430,7 @@ function Invoke-ReachabilityWizard {
     $script:ReachabilityWizardRunning = $true
     $script:btnReachabilityWizard.IsEnabled = $false
     $script:btnReachabilityWizard.Content = Get-UiString -Key "button.reachabilityWizard.running" -DefaultValue "Checking..."
+    $script:DiagOutputRun++
     $script:txtDiagOutput.Text = "Checking reachability for $($targetInfo.DisplayTarget)..."
     Update-Status "Running reachability wizard..."
     Write-OperationLog -Action "Reachability wizard" -Result "Started" -Detail "Target=$($targetInfo.DisplayTarget); Host=$($targetInfo.Host); Port=$($targetInfo.Port)"
@@ -14651,6 +14674,7 @@ function Invoke-PortScan {
     $script:PortScanRunning = $true
     $script:btnPortScan.IsEnabled = $false
     $script:btnPortScan.Content = Get-UiString -Key "button.portScan.running" -DefaultValue "Scanning..."
+    $script:DiagOutputRun++
     $script:txtDiagOutput.Text = "Scanning $($targets.Count) target(s) across $($ports.Count) TCP port(s)..."
     Update-Status "Running port scan..."
     Write-OperationLog -Action "Port scan" -Result "Started" -Detail "Target=$target; Targets=$($targets.Count); Ports=$($ports -join ',')"
@@ -15285,6 +15309,7 @@ function Invoke-Nslookup {
 function Complete-RdapLookup {
     param($Result, [string]$ErrorMessage, [hashtable]$State)
 
+    if ($State.Run -ne $script:DiagOutputRun) { return }
     $lookup = @($Result)[0]
     if ($ErrorMessage -or -not $lookup -or -not $lookup.Success) {
         $reason = if ($ErrorMessage) { $ErrorMessage } elseif ($lookup -and $lookup.Error) { $lookup.Error } else { "No response." }
@@ -15330,6 +15355,7 @@ function Invoke-RdapLookup {
         }
     }
 
+    $script:DiagOutputRun++
     $script:txtDiagOutput.Text = "Looking up RDAP data for $lookupAddress..."
     Update-Status "RDAP lookup for $lookupAddress..."
 
@@ -15396,7 +15422,7 @@ function Invoke-RdapLookup {
         }
     }).AddArgument($lookupAddress).AddArgument($script:AppVersion)
 
-    Start-BackgroundWork -PowerShell $ps -OnCompleted 'Complete-RdapLookup' -State @{ Address = $lookupAddress }
+    Start-BackgroundWork -PowerShell $ps -OnCompleted 'Complete-RdapLookup' -State @{ Address = $lookupAddress; Run = $script:DiagOutputRun }
 }
 
 # ============================================================================
@@ -16181,21 +16207,15 @@ $window.Add_Closing({
     if ($script:MtrRunning) {
         Stop-MtrTrace
     }
+    if ($script:SpeedTestRequest) {
+        $script:SpeedTestRequest.Abort()
+    }
     if ($script:PortScanPowerShell) {
-        try {
-            $script:PortScanPowerShell.Stop()
-            $script:PortScanPowerShell.Dispose()
-        } catch {
-            Write-OperationLog -Action "Port scan stop" -Result "Warning" -Detail $_.Exception.Message
-        }
+        # Stop() and Dispose() wait for a .NET call to return, which would freeze the window.
+        [void]$script:PortScanPowerShell.BeginStop($null, $null)
     }
     if ($script:ReachabilityWizardPowerShell) {
-        try {
-            $script:ReachabilityWizardPowerShell.Stop()
-            $script:ReachabilityWizardPowerShell.Dispose()
-        } catch {
-            Write-OperationLog -Action "Reachability wizard stop" -Result "Warning" -Detail $_.Exception.Message
-        }
+        [void]$script:ReachabilityWizardPowerShell.BeginStop($null, $null)
     }
     if ($script:PacketCaptureRunning) {
         Stop-PacketCapture
@@ -16217,19 +16237,13 @@ $window.Add_Closing({
         $script:ScheduleProfileTimer.Stop()
     }
     if ($script:ConnectionStatusPowerShell) {
-        try {
-            $script:ConnectionStatusPowerShell.Stop()
-            $script:ConnectionStatusPowerShell.Dispose()
-        } catch {
-            Write-OperationLog -Action "Connection status stop" -Result "Warning" -Detail $_.Exception.Message
-        }
+        [void]$script:ConnectionStatusPowerShell.BeginStop($null, $null)
     }
     if ($script:MacRestartPowerShell) {
-        try {
-            $script:MacRestartPowerShell.Stop()
-            $script:MacRestartPowerShell.Dispose()
-        } catch {
-            Write-OperationLog -Action "MAC adapter restart stop" -Result "Warning" -Detail $_.Exception.Message
+        # Stopping it here could leave the adapter disabled, so let it finish.
+        $restartWait = [System.Diagnostics.Stopwatch]::StartNew()
+        while ($script:MacRestartPowerShell.InvocationStateInfo.State -eq "Running" -and $restartWait.Elapsed.TotalSeconds -lt 15) {
+            Start-Sleep -Milliseconds 100
         }
     }
     if ($script:RdpRestoreSnapshot) {
@@ -16281,4 +16295,8 @@ if (-not [string]::IsNullOrWhiteSpace($script:SettingsLoadWarning)) {
 # ============================================================================
 # SHOW WINDOW
 # ============================================================================
-$window.ShowDialog() | Out-Null
+# Not ShowDialog(): hiding a dialog ends it, so minimizing to the tray would close the app.
+$script:WindowLoop = New-Object System.Windows.Threading.DispatcherFrame
+$window.Add_Closed({ $script:WindowLoop.Continue = $false })
+$window.Show()
+[System.Windows.Threading.Dispatcher]::PushFrame($script:WindowLoop)

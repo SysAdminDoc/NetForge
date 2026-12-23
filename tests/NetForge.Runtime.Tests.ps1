@@ -115,3 +115,44 @@ Describe 'DNS, profile and IP editors' {
         $script:Run.Report.$Case.Refreshes | Should -Be 1 -Because $script:Run.Report.$Case.Status
     }
 }
+
+Describe 'Late results, worker errors and closing' {
+    BeforeAll {
+        $appPath = New-AppUnderTest -RepoRoot $script:RepoRoot -WorkPath (Join-Path $TestDrive 'app-lifecycle') -DriverPath (Join-Path $PSScriptRoot 'runtime\Lifecycle.driver.ps1')
+        $script:Run = Invoke-AppUnderTest -AppPath $appPath -LaunchMode File
+        $script:Run.ExitCode | Should -Be 0 -Because $script:Run.Console
+    }
+
+    It "reports a worker's own error text" {
+        $script:Run.Report.Worker.Thrown | Should -Be 'gone'
+    }
+
+    It 'stops a worker that runs past its limit' {
+        $script:Run.Report.Worker.Hung | Should -Be 'Timed out after 1 seconds.'
+    }
+
+    It 'keeps the newer result when an older tool finishes later' {
+        $script:Run.Report.Overtaken.TraceShown | Should -BeTrue
+        $script:Run.Report.Overtaken.Output | Should -Not -Match 'TTL='
+        $script:Run.Report.Overtaken.Status | Should -BeLike 'Traceroute complete*'
+    }
+
+    It 'subscribes to network changes when an earlier run left its subscriptions behind' {
+        $script:Run.Report.Resubscribe.Subscribed | Should -BeTrue
+        $script:Run.Report.Resubscribe.Subscribers | Should -Be 2
+    }
+
+    It 'forgets the last Wi-Fi network before it checks auto-apply rules' {
+        $script:Run.Report.WlanCache.Seen | Should -BeNullOrEmpty
+    }
+
+    It 'turns the adapter back on when the window closes during a restart' {
+        $script:Run.Report.Closing.Restarting | Should -BeTrue
+        $script:Run.Report.Closing.Adapter | Should -Be 'disabled, enabled'
+    }
+
+    It 'leaves no process behind when the window closes during a stalled speed test' {
+        $script:Run.Report.Closing.SpeedTestConnected | Should -BeTrue
+        ($script:Run.EndedAt - [long]$script:Run.Report.Closing.ClosedAt) / 1e7 | Should -BeLessThan 8
+    }
+}

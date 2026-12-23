@@ -1,6 +1,6 @@
 # Runs the real NetForge.ps1 in a child Windows PowerShell with its window never shown.
 # The copy differs from the shipped script in three places: the elevation block is gone,
-# Stubs.ps1 loads after the functions, and a driver script runs where ShowDialog was.
+# Stubs.ps1 loads after the functions, and a driver script runs where the window would be shown.
 
 function New-AppUnderTest {
     param(
@@ -17,8 +17,8 @@ function New-AppUnderTest {
         $_ -is [System.Management.Automation.Language.IfStatementAst] -and $_.Clauses[0].Item1.Extent.Text -eq '-not $isAdmin'
     }
     $eventStart = $ast.EndBlock.Statements | Where-Object { $_.Extent.Text.StartsWith('$cmbUiTheme.Add_SelectionChanged') }
-    $showDialog = $ast.EndBlock.Statements | Where-Object { $_.Extent.Text -eq '$window.ShowDialog() | Out-Null' }
-    foreach ($found in @($elevation), @($eventStart), @($showDialog)) {
+    $showWindow = $ast.EndBlock.Statements | Where-Object { $_.Extent.Text -eq '$window.Show()' }
+    foreach ($found in @($elevation), @($eventStart), @($showWindow)) {
         if ($found.Count -ne 1) { throw "NetForge.ps1 no longer has the shape the runtime harness expects." }
     }
 
@@ -27,7 +27,7 @@ function New-AppUnderTest {
     [void]$builder.Append($source.Substring(0, $elevation.Extent.StartOffset))
     [void]$builder.Append($source.Substring($elevation.Extent.EndOffset, $eventStart.Extent.StartOffset - $elevation.Extent.EndOffset))
     [void]$builder.Append(". '$($stubPath.Replace("'", "''"))'`n")
-    [void]$builder.Append($source.Substring($eventStart.Extent.StartOffset, $showDialog.Extent.StartOffset - $eventStart.Extent.StartOffset))
+    [void]$builder.Append($source.Substring($eventStart.Extent.StartOffset, $showWindow.Extent.StartOffset - $eventStart.Extent.StartOffset))
     [void]$builder.Append(". '$($DriverPath.Replace("'", "''"))'`n")
 
     New-Item -Path $WorkPath -ItemType Directory -Force | Out-Null
@@ -75,6 +75,7 @@ function Invoke-AppUnderTest {
             & powershell.exe @common -Command "& '$($AppPath.Replace("'", "''"))'" 2>&1
         }
         $exitCode = $LASTEXITCODE
+        $endedAt = [DateTime]::UtcNow.Ticks
     } finally {
         foreach ($name in $saved.Keys) {
             if ($null -eq $saved[$name]) { Remove-Item -LiteralPath "Env:$name" -ErrorAction SilentlyContinue }
@@ -87,6 +88,7 @@ function Invoke-AppUnderTest {
     } else { $null }
     return [pscustomobject]@{
         ExitCode = $exitCode
+        EndedAt = $endedAt
         Console = ($console | Out-String)
         Report = $report
     }
