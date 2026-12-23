@@ -25,14 +25,18 @@ All notable changes to NetForge will be documented in this file.
 - Fixed a slow ping, traceroute, RDAP lookup, port scan or reachability check replacing the result of a tool you started after it. A running MTR trace stays out of the way too, and its table comes back when you stop it.
 - Closing the window ends NetForge right away, even if a speed test or address lookup is still waiting on a server that stopped answering. It used to leave a hidden process behind.
 - Error messages from background tools now show the actual problem without PowerShell's wrapper text around it.
-- Fixed the diagnostics export. Its JSON files are always valid now, and redaction covers the proxy bypass list, mapped drive servers, profile names (file names too) and Wi-Fi networks that only appear in the logs.
-- The DNS benchmark tests every preset in the category you picked. A server that doesn't answer goes to the bottom marked "no answer" and can't be named the fastest anymore.
-- Applying hosts groups leaves the rest of your hosts file byte for byte as it was, accented characters and line endings included, and saves it in one step so a crash can't leave half a file.
+- Fixed the diagnostics export. Its JSON files are always valid now, and redaction covers the proxy bypass list, mapped drive servers, profile names (file names too) and Wi-Fi networks that only appear in the logs. Once a log line gives away a host, network or profile name, that name is removed everywhere in the export.
+- The DNS benchmark tests every preset in the category you picked. A server that doesn't answer goes to the bottom marked "no answer" and can't be named the fastest anymore. One that loses queries ranks below those that answered them all.
+- Applying hosts groups leaves the rest of your hosts file byte for byte as it was, accented characters and line endings included, and saves it in one step so a crash can't leave half a file. If another program has the file open, NetForge writes to it directly instead of giving up.
 - The DoH health check uses HTTP/2, so working Quad9 and Hurricane Electric servers no longer show as failed. It also shows which HTTP version was used and checks the DNS answer itself.
 - Full Network Reset saves your firewall rules to a dated backup file first, and stops if it can't. The new Restore Firewall Backup button brings them back.
 - The adapter list updates by itself when you plug in or remove a network adapter, or when one connects or disconnects. Your selection and anything you've typed stay put. Refresh Adapters keeps your selection too.
 - Export All now offers two file types: a full backup, or a shareable copy that leaves out descriptions, auto-apply rules, proxy, printer and mapped drive details. Until now every export held all of it.
 - Import shows how many profiles it will add, skip and reject before it saves anything, with the names and reasons in the diagnostics output.
+- Fixed one settings change wiping the others when settings.json was locked by a sync or backup program. NetForge now saves nothing in that case and tells you why.
+- Fixed the DNS health test, a file import and the static route list replacing newer results in the diagnostics output. Selecting an adapter doesn't touch that box anymore.
+- The speed test stops after 15 seconds without any data.
+- Closing NetForge waits up to 10 seconds for a Wi-Fi connection or Discord message it has already started, and the temporary file holding a Wi-Fi password is always deleted.
 
 ## [v1.58.1] - 2026-09-28
 

@@ -155,9 +155,10 @@ $script:WlanInterfaceCacheTtlSec = 60
 $script:ConnectionStatusRefreshRunning = $false
 $script:ConnectionStatusRefreshPending = $false
 $script:MacRestartRunning = $false
-$script:MacRestartPowerShell = $null
+$script:WorkToFinish = @()
 $script:ShowAdvancedAdapters = $false
 $script:EncryptedDnsHealthRunning = $false
+$script:EncryptedDnsHealthRun = 0
 $script:EncryptedDnsHealthJob = $null
 $script:EncryptedDnsHealthTimer = $null
 $script:DoqProxyProcess = $null
@@ -174,7 +175,7 @@ $script:NetworkChangeTimer = $null
 $script:NetworkChangeSubscribed = $false
 $script:AdapterListSignature = ""
 $script:AdapterListLoading = $false
-$script:AdapterListCheckUntil = [datetime]::MinValue
+$script:AdapterListChecksLeft = 0
 $script:CachedAdapterList = $null
 $script:CachedAdapterListTimestamp = [datetime]::MinValue
 $script:TrayIcon = $null
@@ -487,11 +488,17 @@ function Get-ProtectedAppSettingName {
 function Read-TextFile {
     param([string]$Path)
 
+    # Shared, because a sync client or editor may have the file open for writing.
+    $content = New-Object System.IO.MemoryStream
+    $stream = [System.IO.File]::Open($Path, [System.IO.FileMode]::Open, [System.IO.FileAccess]::Read, [System.IO.FileShare]"ReadWrite, Delete")
+    try { $stream.CopyTo($content) } finally { $stream.Dispose() }
+
     # A file from another program can be UTF-8 or saved in this PC's own code page.
     try {
-        return [System.IO.File]::ReadAllText($Path, (New-Object System.Text.UTF8Encoding($false, $true)))
+        $content.Position = 0
+        return (New-Object System.IO.StreamReader($content, (New-Object System.Text.UTF8Encoding($false, $true)), $true)).ReadToEnd()
     } catch [System.Text.DecoderFallbackException] {
-        return [System.IO.File]::ReadAllText($Path, [System.Text.Encoding]::Default)
+        return [System.Text.Encoding]::Default.GetString($content.ToArray())
     }
 }
 
@@ -3218,13 +3225,27 @@ function Start-OneShotTimer {
     $timer.Start()
 }
 
+function Test-ProcessRunsOnlyScript {
+    # True when PowerShell was started just for this script, so ending the process can't close a
+    # console or an editor such as ISE, or cut off the rest of another script.
+    param([string[]]$CommandLine, [object[]]$CallStack, [string]$ScriptPath)
+
+    if (@($CallStack | Where-Object { $_.ScriptName -and $_.ScriptName -ne $ScriptPath }).Count -gt 0) { return $false }
+    if ([System.IO.Path]::GetFileNameWithoutExtension([string]($CommandLine | Select-Object -First 1)) -notin "powershell", "pwsh") { return $false }
+    $arguments = @($CommandLine | Select-Object -Skip 1)
+    if ($arguments -match '^[-/]noe') { return $false }
+    if ($arguments -match '^[-/]f(i|il|ile)?$') { return $true }
+    return "$($arguments | Select-Object -Last 1)".TrimEnd(" '`"}".ToCharArray()) -like "*$(Split-Path -Leaf $ScriptPath)"
+}
+
 function Start-BackgroundWork {
     param(
         [Parameter(Mandatory = $true)][System.Management.Automation.PowerShell]$PowerShell,
         [Parameter(Mandatory = $true)][string]$OnCompleted,
         [hashtable]$State = @{},
         [int]$IntervalMilliseconds = 250,
-        [int]$TimeoutSeconds = 0
+        [int]$TimeoutSeconds = 0,
+        [int]$FinishOnCloseSeconds = 0
     )
 
     $State.PowerShell = $PowerShell
@@ -3237,7 +3258,12 @@ function Start-BackgroundWork {
         State = $State
         TimeoutSeconds = $TimeoutSeconds
         TimedOut = $false
+        FinishOnCloseSeconds = $FinishOnCloseSeconds
         Elapsed = [System.Diagnostics.Stopwatch]::StartNew()
+    }
+    if ($FinishOnCloseSeconds -gt 0) {
+        # Closing the app waits this long for it, see Add_Closing.
+        $script:WorkToFinish = @($script:WorkToFinish | Where-Object { -not $_.Handle.IsCompleted }) + @($timer.Tag)
     }
     $timer.Add_Tick({
         param($source, $eventInfo)
@@ -3378,8 +3404,12 @@ function Save-UiThemeSelection {
 
     $themeName = Resolve-UiThemeName -Name ([string]$script:cmbUiTheme.SelectedItem.Tag)
     Apply-UiTheme -ThemeName $themeName
-    Save-AppSetting -Name "UiTheme" -Value $themeName
-    Update-Status "Theme set to $themeName" -Type Success
+    try {
+        Save-AppSetting -Name "UiTheme" -Value $themeName
+        Update-Status "Theme set to $themeName" -Type Success
+    } catch {
+        Update-Status "Theme is $themeName until you close NetForge. $($_.Exception.Message)" -Type Error
+    }
 }
 
 function Resolve-CompactModeSetting {
@@ -3525,9 +3555,13 @@ function Save-CompactModeSelection {
 
     $enabled = [bool]$script:chkCompactMode.IsChecked
     Apply-CompactMode -Enabled $enabled
-    Save-AppSetting -Name "CompactMode" -Value $enabled
     $status = if ($enabled) { "enabled" } else { "disabled" }
-    Update-Status "Compact mode $status" -Type Success
+    try {
+        Save-AppSetting -Name "CompactMode" -Value $enabled
+        Update-Status "Compact mode $status" -Type Success
+    } catch {
+        Update-Status "Compact mode is $status until you close NetForge. $($_.Exception.Message)" -Type Error
+    }
 }
 
 function Initialize-AccessibilityMetadata {
@@ -4769,7 +4803,7 @@ function Update-HostsManagedSection {
     $section = (ConvertTo-HostsManagedSection -Groups $Groups) -replace "`r`n", $newLine
 
     # The lookahead keeps a stray begin marker higher up from swallowing the lines after it.
-    $block = [regex]::Match($CurrentText, "(?ms)(?:^|(?<=\A\uFEFF))[ \t]*$begin[ \t]*\r?\n(?:(?!^[ \t]*$begin).)*?^[ \t]*$end[ \t]*(?=\r?$)")
+    $block = [regex]::Match($CurrentText, "(?ims)(?:^|(?<=\A\uFEFF))[ \t]*$begin[ \t]*\r?\n(?:(?!^[ \t]*$begin).)*?^[ \t]*$end[ \t]*(?=\r?$)")
     if ($block.Success) {
         return $CurrentText.Substring(0, $block.Index) + $section + $CurrentText.Substring($block.Index + $block.Length)
     }
@@ -4971,7 +5005,6 @@ function Complete-MacAdapterRestart {
 function Complete-MacRestartWork {
     param($Result, [string]$ErrorMessage, [hashtable]$State)
 
-    $script:MacRestartPowerShell = $null
     $script:MacRestartRunning = $false
     Set-MacRestartControlState -Running $false
 
@@ -5035,12 +5068,10 @@ function Invoke-AdapterRestartForMac {
     }).AddArgument($plan.AdapterName) | Out-Null
 
     try {
-        $script:MacRestartPowerShell = $ps
-        Start-BackgroundWork -PowerShell $ps -OnCompleted 'Complete-MacRestartWork' -State $State -IntervalMilliseconds 200
+        Start-BackgroundWork -PowerShell $ps -OnCompleted 'Complete-MacRestartWork' -State $State -IntervalMilliseconds 200 -FinishOnCloseSeconds 120
         return $true
     } catch {
         $ps.Dispose()
-        $script:MacRestartPowerShell = $null
         $script:MacRestartRunning = $false
         Set-MacRestartControlState -Running $false
         [void](Complete-MacAdapterRestart -Success $false -Message $_.Exception.Message -State $State)
@@ -6549,13 +6580,16 @@ $($security.SharedKey)
             if (-not $hasProfile) {
                 $xml = Get-WlanProfileXml -Ssid $ssid -Authentication $authentication -Encryption $encryption -KeyMaterial $wifiKey
                 $tempFile = Join-Path $env:TEMP ("NetForge_WiFi_{0}.xml" -f ([guid]::NewGuid().ToString("N")))
-                Set-Content -LiteralPath $tempFile -Value $xml -Encoding UTF8
+                try {
+                    Set-Content -LiteralPath $tempFile -Value $xml -Encoding UTF8
 
-                $addArgs = @("wlan", "add", "profile", "filename=$tempFile", "user=current")
-                if ($interfaceName) { $addArgs += "interface=$interfaceName" }
-                $output += netsh @addArgs 2>&1
-                $addExit = $LASTEXITCODE
-                Remove-Item -LiteralPath $tempFile -Force -ErrorAction SilentlyContinue
+                    $addArgs = @("wlan", "add", "profile", "filename=$tempFile", "user=current")
+                    if ($interfaceName) { $addArgs += "interface=$interfaceName" }
+                    $output += netsh @addArgs 2>&1
+                    $addExit = $LASTEXITCODE
+                } finally {
+                    Remove-Item -LiteralPath $tempFile -Force -ErrorAction SilentlyContinue
+                }
 
                 if ($addExit -ne 0) {
                     throw ($output | Out-String)
@@ -6586,7 +6620,7 @@ $($security.SharedKey)
         }
     }).AddArgument($network.SSID).AddArgument($network.ProfileName).AddArgument([bool]$network.HasProfile).AddArgument($network.Authentication).AddArgument($network.Encryption).AddArgument($wifiKey).AddArgument($script:WifiInterfaceName)
 
-    Start-BackgroundWork -PowerShell $ps -OnCompleted 'Complete-WifiConnect'
+    Start-BackgroundWork -PowerShell $ps -OnCompleted 'Complete-WifiConnect' -FinishOnCloseSeconds 10
 }
 
 function Complete-WifiDisconnect {
@@ -7257,13 +7291,18 @@ function Invoke-SpeedTest {
             [string]$AppVersion
         )
 
-        $wc = $null
+        $response = $null
         try {
-            $wc = New-Object System.Net.WebClient
-            $wc.Headers.Add("User-Agent", "NetForge/$AppVersion")
+            # Ends after 15 seconds without any data. A slow line that keeps sending can take longer.
+            $request = [System.Net.HttpWebRequest]::Create($Url)
+            $request.UserAgent = "NetForge/$AppVersion"
+            $request.Timeout = 15000
+            $request.ReadWriteTimeout = 15000
 
             $sw = [System.Diagnostics.Stopwatch]::StartNew()
-            $data = $wc.DownloadData($Url)
+            $response = $request.GetResponse()
+            $data = New-Object System.IO.MemoryStream
+            $response.GetResponseStream().CopyTo($data)
             $sw.Stop()
 
             $sizeBytes = $data.Length
@@ -7286,7 +7325,7 @@ function Invoke-SpeedTest {
                 Endpoint = $Url
             }
         } finally {
-            if ($wc) { $wc.Dispose() }
+            if ($response) { $response.Dispose() }
         }
     }).AddArgument($endpoint.Url).AddArgument($script:AppVersion)
 
@@ -7522,7 +7561,7 @@ function Format-DnsBenchmarkReport {
     $lines += "{0,-20} {1,6} {2,6} {3,6} {4,8} {5,8}" -f "Server", "Min", "Avg", "Max", "Fail%", "Queries"
     $lines += "{0,-20} {1,6} {2,6} {3,6} {4,8} {5,8}" -f ("=" * 20), ("=" * 6), ("=" * 6), ("=" * 6), ("=" * 8), ("=" * 8)
 
-    $sorted = @($Results | Sort-Object -Property @{ Expression = { $_.Successes -eq 0 } }, AvgMs)
+    $sorted = @($Results | Sort-Object -Property @{ Expression = { $_.Successes -eq 0 } }, FailRate, AvgMs)
     foreach ($r in $sorted) {
         if ($r.Successes -eq 0) {
             $lines += "{0,-20} {1,-20} {2,8} {3,8}" -f $r.Server, "no answer", "$($r.FailRate)%", $r.Queries
@@ -8635,15 +8674,17 @@ function Format-DnsHealthResultLines {
 function Update-DnsHealthOutput {
     param(
         [string[]]$Lines,
-        [string]$Header = "Encrypted DNS health"
+        [string]$Header = "Encrypted DNS health",
+        [int]$Run = -1
     )
 
     $body = if ($Lines.Count -gt 0) { $Lines -join "`n" } else { "No DNS health output." }
     if ($script:txtEncryptedDnsHealthStatus) {
         $script:txtEncryptedDnsHealthStatus.Text = $body
     }
-    if ($script:txtDiagOutput) {
-        $script:txtDiagOutput.Text = "$Header`n$('=' * $Header.Length)`n$body"
+    # A test passes the number it started with, and leaves the box alone if something newer is in it.
+    if ($Run -lt 0 -or $Run -eq $script:DiagOutputRun) {
+        Set-DiagOutput "$Header`n$('=' * $Header.Length)`n$body"
     }
     Write-OperationLog -Action $Header -Result "Updated" -Detail (($Lines | Select-Object -First 6) -join " | ")
 }
@@ -8943,6 +8984,8 @@ function Invoke-EncryptedDnsHealthTest {
     $script:EncryptedDnsHealthRunning = $true
     $script:btnTestEncryptedDns.IsEnabled = $false
     $script:txtEncryptedDnsHealthStatus.Text = "Testing DNS health..."
+    Set-DiagOutput "Testing DNS health..."
+    $script:EncryptedDnsHealthRun = $script:DiagOutputRun
     Update-Status "Testing encrypted DNS health..."
 
     $healthContext = [pscustomobject]@{
@@ -9080,7 +9123,7 @@ function Invoke-EncryptedDnsHealthTest {
             } | Select-Object -First 1
             $task = $asTask.MakeGenericMethod($ResultTypes).Invoke($null, @($Operation))
             if (-not $task.Wait($TimeoutMs)) {
-                $Operation.Cancel()
+                # PowerShell can't call Cancel() on this object. Disposing the client ends the request.
                 throw "no answer within $([int]($TimeoutMs / 1000)) seconds"
             }
             return $task.Result
@@ -9291,10 +9334,10 @@ function Invoke-EncryptedDnsHealthTest {
             $lines = Format-DnsHealthResultLines -Results $results
 
             if ($lines.Count -eq 0) {
-                Update-DnsHealthOutput -Lines @("No health results returned.") -Header "Encrypted DNS health"
+                Update-DnsHealthOutput -Lines @("No health results returned.") -Run $script:EncryptedDnsHealthRun
                 Update-Status "Encrypted DNS health test returned no results" -Type Warning
             } else {
-                Update-DnsHealthOutput -Lines $lines -Header "Encrypted DNS health"
+                Update-DnsHealthOutput -Lines $lines -Run $script:EncryptedDnsHealthRun
                 $failed = @($results | Where-Object { $null -ne $_.Success -and -not $_.Success })
                 if ($failed.Count -eq 0) {
                     Update-Status "Encrypted DNS health test passed" -Type Success
@@ -9303,7 +9346,7 @@ function Invoke-EncryptedDnsHealthTest {
                 }
             }
         } catch {
-            Update-DnsHealthOutput -Lines @("Health test failed: $($_.Exception.Message)") -Header "Encrypted DNS health"
+            Update-DnsHealthOutput -Lines @("Health test failed: $($_.Exception.Message)") -Run $script:EncryptedDnsHealthRun
             Update-Status "Encrypted DNS health test failed" -Type Error
         } finally {
             Remove-Job $script:EncryptedDnsHealthJob -Force -ErrorAction SilentlyContinue
@@ -10776,7 +10819,7 @@ function Write-ProfileImportLog {
     param([string[]]$Lines)
 
     if ($script:txtDiagOutput) {
-        $script:txtDiagOutput.Text = ($Lines -join "`n")
+        Set-DiagOutput ($Lines -join "`n")
     }
 }
 
@@ -10896,11 +10939,21 @@ function Backup-SettingsFile {
 }
 
 function Get-AppSettings {
+    param([switch]$ForSave)
+
     $settings = [ordered]@{}
     if (-not (Test-Path -LiteralPath $script:SettingsFile)) { return $settings }
 
     try {
         $rawJson = Read-TextFile -Path $script:SettingsFile
+    } catch {
+        # Saving now would replace every setting with the one being changed.
+        if ($ForSave) { throw "settings.json could not be read, so nothing was saved. $($_.Exception.GetBaseException().Message)" }
+        $settings["SettingsReadWarning"] = "Settings file could not be read: $($_.Exception.GetBaseException().Message)"
+        return $settings
+    }
+
+    try {
         if ([string]::IsNullOrWhiteSpace($rawJson)) { return $settings }
 
         $json = $rawJson | ConvertFrom-Json
@@ -10938,7 +10991,7 @@ function Save-AppSetting {
         New-Item -Path $script:ConfigPath -ItemType Directory -Force | Out-Null
     }
 
-    $settings = Get-AppSettings
+    $settings = Get-AppSettings -ForSave
     [void]$settings.Remove('SettingsReadWarning')
     if (Test-ProtectedAppSettingName -Name $Name) {
         $protectedName = Get-ProtectedAppSettingName -Name $Name
@@ -11173,13 +11226,19 @@ function Save-EndpointPolicySettings {
         $endpoint = Resolve-SpeedTestEndpoint -Endpoint ""
     }
 
+    try {
+        Save-AppSetting -Name "PublicIpLookupEnabled" -Value $publicEnabled
+        Save-AppSetting -Name "ExternalSpeedTestEnabled" -Value $speedEnabled
+        Save-AppSetting -Name "SpeedTestEndpoint" -Value $endpoint.Url
+    } catch {
+        Set-EndpointPolicyStatus -Message "Policy not saved. $($_.Exception.Message)"
+        Update-Status "Endpoint policy save failed" -Type Error
+        return
+    }
+
     $script:PublicIpLookupEnabled = $publicEnabled
     $script:ExternalSpeedTestEnabled = $speedEnabled
     $script:SpeedTestEndpoint = $endpoint.Url
-
-    Save-AppSetting -Name "PublicIpLookupEnabled" -Value $publicEnabled
-    Save-AppSetting -Name "ExternalSpeedTestEnabled" -Value $speedEnabled
-    Save-AppSetting -Name "SpeedTestEndpoint" -Value $endpoint.Url
 
     if ($script:btnSpeedTest) {
         $script:btnSpeedTest.IsEnabled = $speedEnabled
@@ -11526,7 +11585,7 @@ Invoke-DiscordWebhookPost -WebhookUrl `$WebhookUrl -PayloadJson `$PayloadJson -A
 "@
         [void]$ps.AddScript($asyncScript).AddArgument($url).AddArgument($payloadJson).AddArgument($script:AppVersion)
 
-        Start-BackgroundWork -PowerShell $ps -OnCompleted 'Complete-DiscordWebhookPost' -State @{ RedactedUrl = $redactedUrl } -IntervalMilliseconds 500
+        Start-BackgroundWork -PowerShell $ps -OnCompleted 'Complete-DiscordWebhookPost' -State @{ RedactedUrl = $redactedUrl } -IntervalMilliseconds 500 -FinishOnCloseSeconds 10
     } catch {
         Set-DiscordWebhookStatus -Message "Discord webhook failed to start: $($_.Exception.Message)"
         Write-OperationLog -Action "Discord profile webhook" -Result "Failed" -Detail "Endpoint=$redactedUrl; $($_.Exception.Message)"
@@ -12570,9 +12629,12 @@ function Invoke-PendingNetworkChange {
     if ($pending.Count -gt 0) {
         $pending | Remove-Event
         # Windows can list an adapter a moment after announcing it, so the next few ticks look again.
-        $script:AdapterListCheckUntil = (Get-Date).AddSeconds(5)
+        $script:AdapterListChecksLeft = 6
     }
-    if ((Get-Date) -lt $script:AdapterListCheckUntil) { Update-AdapterListOnChange }
+    if ($script:AdapterListChecksLeft -gt 0) {
+        $script:AdapterListChecksLeft--
+        Update-AdapterListOnChange
+    }
 
     $changes = @($pending | Where-Object { $_.SourceIdentifier -like "*Changed" })
     if ($changes.Count -eq 0) { return }
@@ -12899,6 +12961,7 @@ function Invoke-CliApplyProfile {
         [switch]$Quiet
     )
 
+    if ($Quiet) { $WarningPreference = "SilentlyContinue" }
     try {
         $profile = Resolve-CliProfile -ProfileName $ProfileName
         $adapter = Resolve-CliAdapter -AdapterName $AdapterSelector
@@ -13284,7 +13347,9 @@ function New-AppRoutingPolicyRecord {
 }
 
 function Get-AppRoutingPolicies {
-    $settings = Get-AppSettings
+    param([switch]$ForSave)
+
+    $settings = Get-AppSettings -ForSave:$ForSave
     $policies = @()
     if ($null -eq $settings -or -not $settings.Contains($script:AppRoutingPolicySettingName)) {
         return @($policies)
@@ -13318,7 +13383,7 @@ function Save-AppRoutingPolicies {
 function Save-AppRoutingPolicyRecord {
     param($Plan)
 
-    $policies = @(Get-AppRoutingPolicies)
+    $policies = @(Get-AppRoutingPolicies -ForSave)
     $existing = @($policies | Where-Object { [string]$_.ProgramPath -ieq [string]$Plan.ProgramPath } | Select-Object -First 1)
     $remaining = @($policies | Where-Object { [string]$_.ProgramPath -ine [string]$Plan.ProgramPath })
     $existingPolicy = if ($existing.Count -gt 0) { $existing[0] } else { $null }
@@ -13338,7 +13403,7 @@ function Remove-AppRoutingStoredPolicy {
         $programText = ([string]$ProgramPath).Trim()
     }
 
-    $policies = @(Get-AppRoutingPolicies)
+    $policies = @(Get-AppRoutingPolicies -ForSave)
     $remaining = @($policies | Where-Object { [string]$_.ProgramPath -ine $programText })
     $removed = $policies.Count - $remaining.Count
     if ($removed -gt 0) {
@@ -14429,7 +14494,10 @@ function Stop-MtrTrace {
     }
 
     $script:btnMtrTrace.Content = Get-UiString -Key "button.mtr.start" -DefaultValue "Start MTR"
-    if ($script:MtrOutput -and $script:MtrOutputRun -ne $script:DiagOutputRun) { Set-DiagOutput $script:MtrOutput }
+    if ($script:MtrOutput -and $script:MtrOutputRun -ne $script:DiagOutputRun) {
+        # Below what's there and without a new run number, so a tool that's still running can show its result.
+        $script:txtDiagOutput.Text = "$($script:txtDiagOutput.Text.TrimEnd())`n`n$script:MtrOutput"
+    }
     Update-Status "MTR trace stopped"
 }
 
@@ -15058,6 +15126,8 @@ function Get-AdapterStaticRouteRows {
 }
 
 function Refresh-StaticRouteList {
+    param([switch]$ShowOutput)
+
     $adapter = Get-SelectedAdapter
     if ($script:lstStaticRoutes) { $script:lstStaticRoutes.Items.Clear() }
 
@@ -15079,9 +15149,7 @@ function Refresh-StaticRouteList {
         if ($script:txtStaticRouteStatus) {
             $script:txtStaticRouteStatus.Text = "Manual static routes for $($adapter.Name): $($routes.Count)."
         }
-        if ($script:txtDiagOutput) {
-            $script:txtDiagOutput.Text = Format-StaticRouteRows -Routes $routes
-        }
+        if ($ShowOutput) { Set-DiagOutput (Format-StaticRouteRows -Routes $routes) }
     } catch {
         if ($script:txtStaticRouteStatus) { $script:txtStaticRouteStatus.Text = "Route refresh failed: $($_.Exception.Message)" }
         Write-OperationLog -Action "Refresh static routes" -Result "Failed" -Detail $_.Exception.Message
@@ -15118,7 +15186,7 @@ function Add-StaticRoute {
     if ($success) {
         Update-Status "Static route added: $($target.DestinationPrefix) via $($target.NextHop)" -Type Success
         Write-OperationLog -Action "Add static route" -Result "Succeeded" -Detail "Adapter=$($adapter.Name); Prefix=$($target.DestinationPrefix); NextHop=$($target.NextHop)"
-        Refresh-StaticRouteList
+        Refresh-StaticRouteList -ShowOutput
     }
 }
 
@@ -15144,7 +15212,7 @@ function Remove-SelectedStaticRoute {
     if ($success) {
         Update-Status "Static route removed: $($route.DestinationPrefix) via $($route.NextHop)" -Type Success
         Write-OperationLog -Action "Remove static route" -Result "Succeeded" -Detail "Adapter=$($adapter.Name); Prefix=$($route.DestinationPrefix); NextHop=$($route.NextHop)"
-        Refresh-StaticRouteList
+        Refresh-StaticRouteList -ShowOutput
     }
 }
 
@@ -15278,12 +15346,24 @@ function Save-HostsGroups {
         }
 
         $newText = Update-HostsManagedSection -CurrentText $current.Text -Groups @($script:HostsGroups)
+        $newBytes = $current.Encoding.GetBytes($newText)
+        if (-not [string]::Equals($current.Encoding.GetString($newBytes), $newText, [System.StringComparison]::Ordinal)) {
+            throw "The hosts file uses an older text encoding that can't store every character in your group names. Rename those groups and try again."
+        }
         $hostsDir = Split-Path -Parent $path
         $tempHostsPath = Join-Path $hostsDir "hosts.netforge.$([guid]::NewGuid().ToString('N')).tmp"
         try {
-            [System.IO.File]::WriteAllBytes($tempHostsPath, $current.Encoding.GetBytes($newText))
+            [System.IO.File]::WriteAllBytes($tempHostsPath, $newBytes)
             if (Test-Path -LiteralPath $path -PathType Leaf) {
-                [System.IO.File]::Replace($tempHostsPath, $path, [NullString]::Value, $true)
+                # Replacing a link would leave the file it points to unchanged, so write through it.
+                $writeInPlace = [bool]([System.IO.File]::GetAttributes($path) -band [System.IO.FileAttributes]::ReparsePoint)
+                try {
+                    if (-not $writeInPlace) { [System.IO.File]::Replace($tempHostsPath, $path, [NullString]::Value, $true) }
+                } catch [System.IO.IOException] {
+                    # Another program has the file open, which rules out a swap but often not a copy.
+                    $writeInPlace = $true
+                }
+                if ($writeInPlace) { [System.IO.File]::Copy($tempHostsPath, $path, $true) }
             } else {
                 [System.IO.File]::Move($tempHostsPath, $path)
             }
@@ -15826,13 +15906,13 @@ function Get-DiagnosticsProxyTokens {
     param([string]$ProxyServer)
 
     $tokens = New-Object System.Collections.Generic.List[string]
-    foreach ($part in (([string]$ProxyServer) -split '[;,]')) {
+    foreach ($part in (([string]$ProxyServer) -split '[;,\s]')) {
         $text = $part.Trim()
         if ([string]::IsNullOrWhiteSpace($text) -or $text -eq "<local>") { continue }
         Add-DiagnosticsValue -List $tokens -Value $text
         Add-DiagnosticsValue -List $tokens -Value $text.TrimStart("*", ".")
 
-        $withoutScheme = $text -replace '^[A-Za-z][A-Za-z0-9+\-.]*://', ''
+        $withoutScheme = $text -replace '^[A-Za-z]+=', '' -replace '^[A-Za-z][A-Za-z0-9+\-.]*://', ''
         $proxyHost = ($withoutScheme -split '/')[0]
         if ($proxyHost -match '^\[(.+?)\](?::\d+)?$') {
             Add-DiagnosticsValue -List $tokens -Value $Matches[1]
@@ -15844,8 +15924,25 @@ function Get-DiagnosticsProxyTokens {
     return @($tokens)
 }
 
+function Get-DiagnosticsLogNameRules {
+    # Logs can name hosts, networks and profiles that are saved nowhere, so these go by the words around them.
+    return @(
+        [pscustomobject]@{ Category = "HostNames"; Replacement = "[redacted-host]"; Pattern = '(?<=\b(?:Target|Host)=)(?![A-Z]:\\)[^;\t\r\n]+' }
+        [pscustomobject]@{ Category = "HostNames"; Replacement = "[redacted-host]"; Pattern = '(?m)(?<=\b(?:Pinging|ping test to|ping running to|traceroute to|trace running to|histogram to|histogram complete for|DNS lookup for|NSLookup for|RDAP lookup for|open on) )\S+?(?=\.{3}|\s|$)' }
+        [pscustomobject]@{ Category = "HostNames"; Replacement = "[redacted-host]"; Pattern = '(?m)(?<=\b(?:Hosts group|hostname) '')[^\t\r\n]+(?='')|(?<=\bstaged for group ).+$' }
+        [pscustomobject]@{ Category = "SSIDs"; Replacement = "[redacted-ssid]"; Pattern = '(?m)(?<=\bSignature=\d*\|).+(?=\|[^|\n]*\|[^|\n]*$)' }
+        [pscustomobject]@{ Category = "SSIDs"; Replacement = "[redacted-ssid]"; Pattern = '(?<=\b(?:network|request sent for) '')[^\t\r\n]+(?='')' }
+        [pscustomobject]@{ Category = "SSIDs"; Replacement = "[redacted-ssid]"; Pattern = '(?<=\bProfile )(?!["''=])\S.*?(?= is added on interface)' }
+        [pscustomobject]@{ Category = "ProfileNames"; Replacement = "[redacted-profile]"; Pattern = '(?m)(?<=\bAvailable profiles: ).+(?=\.\s*$)' }
+        [pscustomobject]@{ Category = "ProfileNames"; Replacement = "[redacted-profile]"; Pattern = '(?<=\b(?:Profile|Applying|Skipped)=)[^;\t\r\n]+' }
+        [pscustomobject]@{ Category = "ProfileNames"; Replacement = "[redacted-profile]"; Pattern = '(?<=\bprofile '')[^\t\r\n]+(?='')' }
+        [pscustomobject]@{ Category = "ProfileNames"; Replacement = "[redacted-profile]"; Pattern = '(?<=\bprofile ")[^"\t\r\n]+(?=")' }
+    )
+}
+
 function Get-DiagnosticsRedactionValues {
     param(
+        [string[]]$LogText = @(),
         [object[]]$Profiles = @(),
         [object[]]$Adapter = @(),
         $Snapshot = $null,
@@ -15896,6 +15993,19 @@ function Get-DiagnosticsRedactionValues {
         Add-DiagnosticsValue -List $lists.LocalPaths -Value $path
     }
 
+    # A name found once in the logs is then replaced everywhere, error messages included.
+    foreach ($rule in Get-DiagnosticsLogNameRules) {
+        foreach ($text in @($LogText | Where-Object { $_ })) {
+            foreach ($match in [regex]::Matches($text, $rule.Pattern, [System.Text.RegularExpressions.RegexOptions]::IgnoreCase)) {
+                $address = $null
+                if ([System.Net.IPAddress]::TryParse(($match.Value -split '/')[0], [ref]$address)) { continue }
+                foreach ($name in @($match.Value) + @($match.Value -split ', ')) {
+                    Add-DiagnosticsValue -List $lists[$rule.Category] -Value $name
+                }
+            }
+        }
+    }
+
     # Longest first, so a value that contains another one is replaced whole.
     $sorted = [ordered]@{}
     foreach ($name in $lists.Keys) {
@@ -15908,6 +16018,8 @@ function Get-DiagnosticsRedactionValues {
 function Get-DiagnosticsRedactionRules {
     param($Values)
 
+    # Up to the next field or quote. Names can hold spaces, and an apostrophe before a letter.
+    $pathEnd = '(?:(?! \w+=)(?:[^\t\r\n;:"''|<>]|''(?=\p{L})))+'
     $rules = New-Object System.Collections.Generic.List[object]
     $addRule = {
         param($Category, $Pattern, $Replacement)
@@ -15923,19 +16035,13 @@ function Get-DiagnosticsRedactionRules {
     & $addRule "WebhookUrls" 'https://(?:discord(?:app)?\.com)/api/webhooks/\d+/[A-Za-z0-9._-]+' 'https://discord.com/api/webhooks/[redacted]'
     & $addValues "ProxyServers" $Values.ProxyServers '[redacted-proxy]'
     & $addValues "MappedDrivePaths" $Values.SharePaths '\\[redacted-host]\[redacted-share]'
-    & $addRule "MappedDrivePaths" '\\\\[^\\\s"'']+\\[^\s"'']+' '\\[redacted-host]\[redacted-share]'
+    & $addRule "MappedDrivePaths" "\\\\(?!\[redacted-host\]\\\[redacted-share\](?!\\))[^\\\s`"']+\\$pathEnd" '\\[redacted-host]\[redacted-share]'
     & $addValues "HostNames" $Values.HostNames '[redacted-host]' 3
-    & $addRule "HostNames" '(?<=\bTarget=)(?![A-Z]:\\)[^;\t\r\n]+' '[redacted-host]'
-    # Logs can name networks and profiles that no longer exist, so these go by where the name sits.
-    & $addRule "SSIDs" '(?m)(?<=\bSignature=\d*\|).+(?=\|[^|\n]*\|[^|\n]*$)' '[redacted-ssid]'
-    & $addRule "SSIDs" '(?<=\bnetwork '')[^\t\r\n]+(?='')' '[redacted-ssid]'
-    & $addRule "ProfileNames" '(?<=\b(?:Profile|Applying|Skipped)=)[^;\t\r\n]+' '[redacted-profile]'
-    & $addRule "ProfileNames" '(?<=\bprofile '')[^\t\r\n]+(?='')' '[redacted-profile]'
-    & $addRule "ProfileNames" '(?<=\bprofile ")[^"\t\r\n]+(?=")' '[redacted-profile]'
+    foreach ($rule in Get-DiagnosticsLogNameRules) { & $addRule $rule.Category $rule.Pattern $rule.Replacement }
     & $addValues "SSIDs" $Values.SSIDs '[redacted-ssid]'
     & $addValues "GatewayMacs" $Values.GatewayMacs '[redacted-mac]'
     & $addRule "GatewayMacs" '\b(?:[0-9a-f]{2}[:-]){5}[0-9a-f]{2}\b|(?<!hash )\b[0-9a-f]{12}\b' '[redacted-mac]'
-    & $addRule "LocalPaths" '(?<![\p{L}\p{N}])[A-Z]:\\(?!Windows\\|Program Files)(?:(?! \w+=)[^\t\r\n;:"''|<>])+' '[redacted-path]'
+    & $addRule "LocalPaths" "(?<![\p{L}\p{N}])[A-Z]:\\(?!Windows\\|Program Files)$pathEnd" '[redacted-path]'
     & $addValues "LocalPaths" $Values.LocalPaths '[redacted-path]'
     & $addValues "AdapterNames" $Values.AdapterNames '[redacted-adapter]'
     & $addValues "ProfileNames" $Values.ProfileNames '[redacted-profile]' 3
@@ -16083,11 +16189,16 @@ function Write-DiagnosticsArchive {
             $logFiles = @(Get-ChildItem -LiteralPath $script:LogsPath -File -ErrorAction SilentlyContinue)
         }
 
+        $logTexts = @{}
+        foreach ($logFile in $logFiles) {
+            $logTexts[$logFile.Name] = [string](Get-Content -Raw -LiteralPath $logFile.FullName -Encoding UTF8 -ErrorAction SilentlyContinue)
+        }
+
         # Read here instead of taken from Get-Profiles, which leaves out files it can't validate.
         $profileFiles = @()
         if (Test-Path -LiteralPath $script:ProfilesPath) {
             $profileFiles = @(Get-ChildItem -LiteralPath $script:ProfilesPath -Filter "*.json" -File -ErrorAction SilentlyContinue | ForEach-Object {
-                $text = [string](Get-Content -Raw -LiteralPath $_.FullName -Encoding UTF8 -ErrorAction SilentlyContinue)
+                $text = try { Read-TextFile -Path $_.FullName } catch { "" }
                 $parsed = try { $text | ConvertFrom-Json } catch { $null }
                 [pscustomobject]@{ FileName = $_.Name; BaseName = $_.BaseName; Text = $text; Data = $parsed }
             })
@@ -16118,7 +16229,7 @@ function Write-DiagnosticsArchive {
         $values = $null
         if ($PrivacyMode) {
             $knownProfiles = @($profileFiles | ForEach-Object { $_.Data; [pscustomobject]@{ Name = $_.BaseName } })
-            $values = Get-DiagnosticsRedactionValues -Profiles $knownProfiles -Adapter (@($adapter) + @(Get-CachedNetAdapterList)) -Snapshot $adapterSnapshot -ConfigPath $script:ConfigPath -ProfilesPath $script:ProfilesPath -LogsPath $script:LogsPath -DestinationPath $DestinationPath
+            $values = Get-DiagnosticsRedactionValues -LogText @($logTexts.Values) -Profiles $knownProfiles -Adapter (@($adapter) + @(Get-CachedNetAdapterList)) -Snapshot $adapterSnapshot -ConfigPath $script:ConfigPath -ProfilesPath $script:ProfilesPath -LogsPath $script:LogsPath -DestinationPath $DestinationPath
             $state = ConvertTo-DiagnosticsRedactedObject -InputObject $state -Values $values -Report $report
             $state.Profiles = @($profiles | ForEach-Object { ConvertTo-DiagnosticsRedactedProfile -ProfileData $_ -Values $values -Report $report })
         }
@@ -16131,8 +16242,7 @@ function Write-DiagnosticsArchive {
         $manifest | ConvertTo-Json -Depth 8 | Set-Content -LiteralPath (Join-Path $tempRoot "preview-manifest.json") -Encoding UTF8
 
         foreach ($logFile in $logFiles) {
-            $text = Get-Content -Raw -LiteralPath $logFile.FullName -Encoding UTF8 -ErrorAction SilentlyContinue
-            ConvertTo-DiagnosticsRedactedText -Text $text -Values $values -Report $report -PrivacyMode:$PrivacyMode | Set-Content -LiteralPath (Join-Path $logsTarget $logFile.Name) -Encoding UTF8
+            ConvertTo-DiagnosticsRedactedText -Text $logTexts[$logFile.Name] -Values $values -Report $report -PrivacyMode:$PrivacyMode | Set-Content -LiteralPath (Join-Path $logsTarget $logFile.Name) -Encoding UTF8
             Add-DiagnosticsRedactionFile -Report $report -Path "Logs/$($logFile.Name)" -Kind "Log" -Redacted:$PrivacyMode
         }
 
@@ -16505,7 +16615,7 @@ $btnNslookup.Add_Click({ Invoke-Nslookup })
 $btnRdapLookup.Add_Click({ Invoke-RdapLookup })
 $btnAddStaticRoute.Add_Click({ Add-StaticRoute })
 $btnRemoveStaticRoute.Add_Click({ Remove-SelectedStaticRoute })
-$btnRefreshStaticRoutes.Add_Click({ Refresh-StaticRouteList })
+$btnRefreshStaticRoutes.Add_Click({ Refresh-StaticRouteList -ShowOutput })
 $btnHostsAddEntry.Add_Click({ Add-HostsEntry })
 $btnHostsToggleGroup.Add_Click({ Toggle-SelectedHostsGroup })
 $btnHostsRemoveGroup.Add_Click({ Remove-SelectedHostsGroup })
@@ -16587,13 +16697,12 @@ $window.Add_Closing({
     if ($script:ScheduleProfileTimer) {
         $script:ScheduleProfileTimer.Stop()
     }
-    if ($script:MacRestartPowerShell) {
-        # Ending the process now could leave the adapter disabled, so finish the restart out of sight.
+    # Ending the process now could leave an adapter disabled, a Wi-Fi password in the temp folder or a
+    # webhook message unsent, so finish those out of sight.
+    $closeWait = [System.Diagnostics.Stopwatch]::StartNew()
+    while (@($script:WorkToFinish | Where-Object { -not $_.Handle.IsCompleted -and $closeWait.Elapsed.TotalSeconds -lt $_.FinishOnCloseSeconds }).Count -gt 0) {
         $window.Hide()
-        $restartWait = [System.Diagnostics.Stopwatch]::StartNew()
-        while ($script:MacRestartPowerShell.InvocationStateInfo.State -eq "Running" -and $restartWait.Elapsed.TotalSeconds -lt 120) {
-            Start-Sleep -Milliseconds 100
-        }
+        Start-Sleep -Milliseconds 100
     }
     if ($script:RdpRestoreSnapshot) {
         [void](Invoke-RdpProfileRevert -Reason "app close")
@@ -16652,5 +16761,4 @@ $window.Show()
 
 # PowerShell waits for every running worker before it ends, so one stalled connection would leave a
 # hidden process behind. A console the user started NetForge from stays open.
-$launchArguments = [Environment]::GetCommandLineArgs()
-if ($launchArguments -contains "-File" -and $launchArguments -notcontains "-NoExit") { [Environment]::Exit(0) }
+if (Test-ProcessRunsOnlyScript -CommandLine ([Environment]::GetCommandLineArgs()) -CallStack (Get-PSCallStack) -ScriptPath $PSCommandPath) { [Environment]::Exit(0) }

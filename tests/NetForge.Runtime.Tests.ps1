@@ -181,7 +181,20 @@ Describe 'Late results, worker errors and closing' {
         $seen.TraceStarted | Should -BeTrue
         $seen.AllDone | Should -BeTrue
         $seen.Overwrites | Should -BeNullOrEmpty
-        $seen.AfterStop | Should -Match '(?s)Cycle: [2-9].*127\.0\.0\.1'
+        $seen.AfterStop | Should -Match '(?s)^stand-in lookup.*Cycle: [2-9].*127\.0\.0\.1'
+    }
+
+    It 'shows a late DNS health result in its own panel only' {
+        $seen = $script:Run.Report.LateHealth
+        $seen.Output | Should -Be 'newer lookup'
+        $seen.Current | Should -Match 'current health'
+        $seen.Panel | Should -Be 'current health'
+        $seen.ImportIsNewer | Should -BeTrue
+    }
+
+    It 'leaves the output box alone when an adapter is selected, and lists its routes on request' {
+        $script:Run.Report.Routes.AfterSelecting | Should -Be 'newer lookup'
+        $script:Run.Report.Routes.AfterRefresh | Should -Not -Match 'newer lookup'
     }
 
     It 'subscribes to network changes when an earlier run left its subscriptions behind' {
@@ -236,7 +249,7 @@ Describe 'Diagnostics archive' {
     It 'holds none of the private values, in any file or file name' {
         $script:Run.Report.PrivacyTrue.Leaks | Should -BeNullOrEmpty
         $script:Run.Report.PrivacyTrue.Names | Should -Contain 'Profiles/profile-01.json'
-        $script:Run.Report.PrivacyTrue.Profiles | Should -Be 3
+        $script:Run.Report.PrivacyTrue.Profiles | Should -Be 4
     }
 
     It 'has only JSON that parses, with the network details still in it' {

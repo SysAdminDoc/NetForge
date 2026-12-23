@@ -4,6 +4,7 @@ Add-Type -AssemblyName System.IO.Compression.FileSystem
 $secrets = @(
     'Plant floor', 'PlantWifi', '0a1b2c3d4e5f', '0A-1B-2C-3D-4E-5F', 'proxy.plant.example', 'plant.example', 'intranet-host', 'plant-nas', 'line 4'
     'Broken site', 'Garbage place', 'garbage-secret', 'VisitedCafe', 'Deleted site', 'someone', 'live-proxy', 'live-bypass', 'live-nas', 'NetForgeTest-Adapter'
+    'Quebec shop', 'CodePageWifi', 'typed-host', 'VisitedLibrary'
 )
 
 $profileText = ConvertTo-Json -Depth 5 -InputObject ([ordered]@{
@@ -15,6 +16,12 @@ $profileText = ConvertTo-Json -Depth 5 -InputObject ([ordered]@{
 [System.IO.File]::WriteAllText((Join-Path $script:ProfilesPath 'Plant floor.json'), $profileText)
 [System.IO.File]::WriteAllText((Join-Path $script:ProfilesPath 'Broken site.json'), '{ "Name": "Broken site", "UseDHCP": false }')
 [System.IO.File]::WriteAllText((Join-Path $script:ProfilesPath 'Garbage place.json'), 'not json: garbage-secret')
+# Saved by another program in this PC's code page, so it isn't valid UTF-8.
+$codePageProfile = '{ "SchemaVersion": 3, "Name": "Quebec shop", "Description": "Caf' + [char]0xE9 + '", "UseDHCP": true, "UseDHCPForDNS": true, "MatchSSID": "CodePageWifi" }'
+[System.IO.File]::WriteAllText((Join-Path $script:ProfilesPath 'Quebec shop.json'), $codePageProfile, [System.Text.Encoding]::Default)
+Write-OperationLog -Action 'Status' -Result 'Info' -Detail 'Pinging typed-host...'
+Write-OperationLog -Action 'Ping' -Result 'Failed' -Detail 'No such host is known: typed-host on VisitedLibrary, asked by CodePageWifi'
+Write-OperationLog -Action 'Status' -Result 'Info' -Detail "Connection request sent for 'VisitedLibrary'."
 Write-OperationLog -Action 'Profile auto-apply' -Result 'Matched' -Detail 'Trigger=Test; Profile=Plant floor; Signature=7|PlantWifi|10.0.0.1|0a1b2c3d4e5f'
 Write-OperationLog -Action 'Profile auto-apply' -Result 'NoMatch' -Detail 'Trigger=Test; Signature=7|VisitedCafe|10.0.0.1|0a1b2c3d4e5f'
 Write-OperationLog -Action 'Status' -Result 'Success' -Detail "Profile 'Deleted site' deleted"

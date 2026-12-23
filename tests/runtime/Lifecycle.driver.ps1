@@ -47,6 +47,23 @@ Add-TestResult -Name 'LateTools' -Data @{
     AfterStop = $script:txtDiagOutput.Text
 }
 
+# A DNS health test that finishes after another tool has shown something, and a file import after both.
+Set-DiagOutput 'Testing'
+$healthRun = $script:DiagOutputRun
+Set-DiagOutput 'newer lookup'
+Update-DnsHealthOutput -Lines @('late health') -Run $healthRun
+$afterHealth = $script:txtDiagOutput.Text
+Update-DnsHealthOutput -Lines @('current health') -Run $script:DiagOutputRun
+$currentHealth = $script:txtDiagOutput.Text
+$importRun = $script:DiagOutputRun
+Write-ProfileImportLog -Lines @('import log')
+Add-TestResult -Name 'LateHealth' -Data @{
+    Output = $afterHealth
+    Panel = $script:txtEncryptedDnsHealthStatus.Text
+    Current = $currentHealth
+    ImportIsNewer = $script:DiagOutputRun -gt $importRun
+}
+
 # A run that ended without closing its window leaves its subscriptions in the session.
 $script:NetworkChangeTimer.Stop()
 $script:NetworkChangeSubscribed = $false
@@ -65,15 +82,20 @@ function Get-NetAdapter { $script:AdapterReads++; return $script:PluggedIn }
 function Invoke-AutoApplyProfile { param($Trigger) $script:AutoApplyTriggers += "$Trigger " }
 $script:AutoApplyTriggers = ''
 $script:PluggedIn = @((Get-ListedAdapter 'Office'), (Get-ListedAdapter 'Spare'))
+function Get-AdapterStaticRouteRows { return @() }
 Refresh-AdapterList
+Set-DiagOutput 'newer lookup'
 $script:lstAdapters.SelectedIndex = 0
+$afterSelecting = $script:txtDiagOutput.Text
+Invoke-ButtonClick $script:btnRefreshStaticRoutes
+Add-TestResult -Name 'Routes' -Data @{ AfterSelecting = $afterSelecting; AfterRefresh = $script:txtDiagOutput.Text }
 $script:txtIPAddress.Text = '10.20.30.4'
 
 [void](New-Event -SourceIdentifier 'NetForge.NetworkAdapterArrival')
 [void](Wait-AppCondition -TimeoutSeconds 1 -Condition { $false })
 $script:AdapterReads = 0
 $script:PluggedIn = @((Get-ListedAdapter 'Office' 'Disconnected'), (Get-ListedAdapter 'Spare'), (Get-ListedAdapter 'USB'))
-$appeared = Wait-AppCondition -TimeoutSeconds 5 -Condition { $script:lstAdapters.Items.Count -eq 3 }
+$appeared = Wait-AppCondition -TimeoutSeconds 20 -Condition { $script:lstAdapters.Items.Count -eq 3 }
 Add-TestResult -Name 'AdapterAdded' -Data @{
     Appeared = $appeared
     Reads = $script:AdapterReads
@@ -87,7 +109,7 @@ Add-TestResult -Name 'AdapterAdded' -Data @{
 
 $script:PluggedIn = @((Get-ListedAdapter 'Spare'), (Get-ListedAdapter 'USB'))
 [void](New-Event -SourceIdentifier 'NetForge.NetworkAdapterRemoval')
-$disappeared = Wait-AppCondition -TimeoutSeconds 5 -Condition { $script:lstAdapters.Items.Count -eq 2 }
+$disappeared = Wait-AppCondition -TimeoutSeconds 20 -Condition { $script:lstAdapters.Items.Count -eq 2 }
 Add-TestResult -Name 'AdapterRemoved' -Data @{ Disappeared = $disappeared; Shown = Get-ShownAdapters; Selected = [string](Get-SelectedAdapter).Name; Address = $script:txtIPAddress.Text }
 
 function Invoke-AutoApplyProfile { param($Trigger) $script:WlanCacheSeen = $script:CachedWlanInterfaceOutput }

@@ -1895,6 +1895,7 @@ Describe 'Diagnostics export redaction helpers' {
             'Add-DiagnosticsValue',
             'Get-DiagnosticsProxyTokens',
             'Get-ProfileProperty',
+            'Get-DiagnosticsLogNameRules',
             'Get-DiagnosticsRedactionRules',
             'Get-DiagnosticsRedactionValues',
             'New-DiagnosticsRedactionReport',
@@ -1970,6 +1971,17 @@ Describe 'Diagnostics export redaction helpers' {
         @{ Line = 'PID 5 path=C:\Users\Bob Smith\dnsproxy.exe SHA256=ABC'; Keeps = 'path=[redacted-path] SHA256=ABC' }
         @{ Line = 'Target=bobs-pc; Profile=Old site; ProcessId=7'; Keeps = 'Target=[redacted-host]; Profile=[redacted-profile]; ProcessId=7' }
         @{ Line = 'at Invoke-Thing, D:\Old site\NetForge.ps1: line 42'; Keeps = 'at Invoke-Thing, [redacted-path]: line 42' }
+        @{ Line = 'Target=bobs-pc:3389; Host=bobs-pc; Port=3389'; Keeps = 'Host=[redacted-host]; Port=3389' }
+        @{ Line = 'Pinging bobs-pc...'; Keeps = 'Pinging [redacted-host]...' }
+        @{ Line = 'Running latency histogram to bobs-pc for 10 seconds...'; Keeps = 'to [redacted-host] for 10 seconds...' }
+        @{ Line = 'Port scan complete: 2 open on bobs-pc'; Keeps = '2 open on [redacted-host]' }
+        @{ Line = "Hosts group 'Old site' toggled"; Keeps = "Hosts group '[redacted-host]' toggled" }
+        @{ Line = "Invalid hostname 'bobs_pc'."; Keeps = "Invalid hostname '[redacted-host]'." }
+        @{ Line = "Connection request sent for 'Bob's Cafe'."; Keeps = "sent for '[redacted-ssid]'." }
+        @{ Line = 'Profile Old site is added on interface Wi-Fi.'; Keeps = 'Profile [redacted-ssid] is added on interface Wi-Fi.' }
+        @{ Line = "Profile 'Old site' was not found. Available profiles: Bob, Cafe."; Keeps = 'Available profiles: [redacted-profile].' }
+        @{ Line = '\\bobs-pc\Old site\Cafe; next=1'; Keeps = '\\[redacted-host]\[redacted-share]; next=1' }
+        @{ Line = "path=C:\Users\Bob O'Cafe\x.exe SHA256=ABC"; Keeps = 'path=[redacted-path] SHA256=ABC' }
         @{ Line = 'C:\Windows\System32\netsh.exe failed'; Keeps = 'C:\Windows\System32\netsh.exe failed' }
         @{ Line = 'Catalog hash 7cc3602a11e2.'; Keeps = 'Catalog hash 7cc3602a11e2.' }
     ) {
@@ -1977,6 +1989,30 @@ Describe 'Diagnostics export redaction helpers' {
 
         $redacted | Should -BeLike "*$([System.Management.Automation.WildcardPattern]::Escape($Keeps))*"
         $redacted | Should -Not -Match 'Old site|Cafe|Bob'
+    }
+
+    It 'removes a name everywhere once a log line gives it away' {
+        $log = @(
+            'Trigger=Test; Signature=7|Visited Cafe|10.0.0.1|001122334455'
+            'Trigger=Test; Applying=Old site; Skipped=Bob, Garage'
+            'Pinging bobs-pc...'
+            'Pinging 10.0.0.9...'
+            'The Garage printer moved to Old site near Visited Cafe, ask bobs-pc'
+            'Gateway 10.0.0.9 answered'
+        ) -join "`n"
+
+        $redacted = ConvertTo-DiagnosticsRedactedText -Text $log -Values (Get-DiagnosticsRedactionValues -LogText $log)
+
+        $redacted | Should -Not -Match 'Visited Cafe|Old site|Garage|bobs-pc'
+        $redacted | Should -Match 'Gateway 10\.0\.0\.9 answered'
+    }
+
+    It 'redacts a folder below a known share, and proxy addresses split by spaces' {
+        $profile = [pscustomobject]@{ MappedDrives = @([pscustomobject]@{ RemotePath = '\\nas\Team files' }); ProxyServer = 'http=one.example:80 https=two.example:81' }
+        $values = Get-DiagnosticsRedactionValues -Profiles @($profile)
+
+        ConvertTo-DiagnosticsRedactedText -Text '\\nas\Team files\Payroll' -Values $values | Should -Be '\\[redacted-host]\[redacted-share]'
+        ConvertTo-DiagnosticsRedactedText -Text 'asked two.example' -Values $values | Should -Be 'asked [redacted-proxy]'
     }
 
     It 'replaces a short profile name only as a whole word' {
@@ -2382,6 +2418,73 @@ Describe 'Text files from other programs' {
 
         Read-TextFile -Path $path | Should -BeExactly $script:Accented
     }
+
+    It 'reads a file that another program has open for writing' {
+        $path = Join-Path $TestDrive 'open.json'
+        [System.IO.File]::WriteAllText($path, $script:Accented)
+        $writer = [System.IO.File]::Open($path, 'Open', 'ReadWrite', 'ReadWrite')
+        try { Read-TextFile -Path $path | Should -BeExactly $script:Accented } finally { $writer.Dispose() }
+    }
+}
+
+Describe 'Settings file that cannot be read' {
+    BeforeAll {
+        Import-NetForgeFunction -Name @(
+            'Read-TextFile',
+            'Get-AppSettings',
+            'Save-AppSetting',
+            'Backup-SettingsFile',
+            'Test-ProtectedAppSettingName',
+            'Get-AppRoutingPolicies',
+            'Get-KnownSettingNames',
+            'Test-SettingsSchema'
+        )
+        $script:ConfigPath = Join-Path $TestDrive 'locked-settings'
+        $script:SettingsFile = Join-Path $script:ConfigPath 'settings.json'
+        $script:SettingsSchemaVersion = 1
+        $script:AppRoutingPolicySettingName = 'AppRoutingPolicies'
+        New-Item -Path $script:ConfigPath -ItemType Directory | Out-Null
+        $script:Saved = '{"SettingsSchemaVersion":1,"UiTheme":"Nord","CompactMode":true}'
+        [System.IO.File]::WriteAllText($script:SettingsFile, $script:Saved)
+    }
+
+    It 'keeps every setting, and moves nothing aside as corrupt' {
+        $locked = [System.IO.File]::Open($script:SettingsFile, 'Open', 'ReadWrite', 'None')
+        try {
+            { Save-AppSetting -Name 'UiTheme' -Value 'Dracula' } | Should -Throw '*could not be read, so nothing was saved*'
+            { Get-AppRoutingPolicies -ForSave } | Should -Throw '*nothing was saved*'
+            (Get-AppSettings)['SettingsReadWarning'] | Should -Match '^Settings file could not be read'
+        } finally {
+            $locked.Dispose()
+        }
+
+        [System.IO.File]::ReadAllText($script:SettingsFile) | Should -BeExactly $script:Saved
+        @(Get-ChildItem -LiteralPath $script:ConfigPath).Count | Should -Be 1
+    }
+}
+
+Describe 'Ending the process with the window' {
+    BeforeAll {
+        Import-NetForgeFunction -Name @('Test-ProcessRunsOnlyScript')
+        $script:AppFile = 'C:\Tools\NetForge.ps1'
+    }
+
+    It '<Expected> for <Case>' -ForEach @(
+        @{ Expected = $true; Case = '-File'; Line = 'powershell.exe', '-NoProfile', '-File', 'C:\Tools\NetForge.ps1' }
+        @{ Expected = $true; Case = 'a short -f with script parameters'; Line = 'C:\Windows\powershell.exe', '-f', 'C:\Tools\NetForge.ps1', '-Silent' }
+        @{ Expected = $true; Case = 'the Explorer command'; Line = 'powershell.exe', '-Command', "if((Get-ExecutionPolicy) -ne 'AllSigned') { }; & 'C:\Tools\NetForge.ps1'" }
+        @{ Expected = $true; Case = 'a script block command'; Line = 'powershell.exe', '-Command', '& { C:\Tools\NetForge.ps1 }' }
+        @{ Expected = $true; Case = 'a bare path'; Line = 'powershell.exe', '.\NetForge.ps1' }
+        @{ Expected = $false; Case = 'a console it was typed into'; Line = @('C:\Windows\powershell.exe') }
+        @{ Expected = $false; Case = '-NoExit'; Line = 'powershell.exe', '-NoExit', '-File', 'C:\Tools\NetForge.ps1' }
+        @{ Expected = $false; Case = 'more commands after it'; Line = 'powershell.exe', '-Command', '.\NetForge.ps1; Remove-Item x' }
+        @{ Expected = $false; Case = 'ISE with the script open'; Line = 'C:\Windows\powershell_ise.exe', 'C:\Tools\NetForge.ps1' }
+        @{ Expected = $false; Case = 'another script that calls it'; Line = 'powershell.exe', '-File', 'C:\Tools\start.ps1'; Caller = 'C:\Tools\start.ps1' }
+    ) {
+        $stack = @([pscustomobject]@{ ScriptName = $script:AppFile }, [pscustomobject]@{ ScriptName = $Caller })
+
+        Test-ProcessRunsOnlyScript -CommandLine $Line -CallStack $stack -ScriptPath $script:AppFile | Should -Be $Expected
+    }
 }
 
 Describe 'DoH health probe' {
@@ -2395,6 +2498,19 @@ Describe 'DoH health probe' {
         $probe.Success | Should -BeFalse
         $probe.LatencyMs | Should -BeNullOrEmpty
         $probe.Message | Should -Match '^\S[^\r\n]{10,}$'
+    }
+
+    It 'says how long it waited for a server that stays silent' {
+        $silentServer = New-Object System.Net.Sockets.TcpListener([System.Net.IPAddress]::Loopback, 0)
+        $silentServer.Start()
+        try {
+            $probe = Invoke-DohHealthProbe -Template "https://127.0.0.1:$($silentServer.LocalEndpoint.Port)/dns-query"
+        } finally {
+            $silentServer.Stop()
+        }
+
+        $probe.Success | Should -BeFalse
+        $probe.Message | Should -Match '^no answer within \d+ seconds$'
     }
 }
 
@@ -2439,6 +2555,15 @@ Describe 'DNS resolver benchmark' {
         $lines[4] | Should -Match '^LiveDNS'
         $lines[5] | Should -Match '^DeadDNS\s+no answer\s+100%'
         (Format-DnsBenchmarkReport -Results $results[0]) | Should -Not -Match 'Fastest'
+    }
+
+    It 'ranks a server that answered every query above a quicker one that lost some' {
+        $results = @(
+            (Format-DnsBenchmarkResult -Server 'LossyDNS' -Queries 5 -Successes 1 -Failures 4 -MinMs 5 -AvgMs 5 -MaxMs 5),
+            (Format-DnsBenchmarkResult -Server 'SteadyDNS' -Queries 5 -Successes 5 -Failures 0 -MinMs 15 -AvgMs 20 -MaxMs 25)
+        )
+
+        ((Format-DnsBenchmarkReport -Results $results) -split "`n")[4] | Should -Match '^SteadyDNS'
     }
 
     It 'handles empty benchmark results' {
@@ -3369,6 +3494,35 @@ Describe 'Hosts file saving' {
 
         $result | Should -Match '10\.1\.1\.1 mine'
         $result | Should -Not -Match 'old\.local'
+    }
+
+    It 'finds its block when another program changed the case of the markers' {
+        $result = Update-HostsManagedSection -CurrentText "10.1.1.1 mine`r`n$($script:block.ToLowerInvariant())`r`n" -Groups @(Get-HostsTestGroup -Name 'Work')
+
+        $result | Should -Not -Match 'old\.local'
+        [regex]::Matches($result, '(?i)NETFORGE HOSTS BEGIN').Count | Should -Be 1
+    }
+
+    It 'saves while another program has the file open without sharing deletes' {
+        [System.IO.File]::WriteAllText($script:hostsPath, "10.1.1.1 shop`r`n")
+        $script:HostsGroups = @(Get-HostsTestGroup -Name 'Work')
+        $reader = [System.IO.File]::Open($script:hostsPath, 'Open', 'Read', 'ReadWrite')
+        try { Save-HostsGroups } finally { $reader.Dispose() }
+
+        $script:HostsStatus | Should -Be 'Hosts groups applied'
+        [System.IO.File]::ReadAllText($script:hostsPath) | Should -Match '(?s)^10\.1\.1\.1 shop.*10\.0\.0\.1 test\.local'
+        @(Get-ChildItem -LiteralPath $script:ConfigPath -Filter '*.tmp') | Should -BeNullOrEmpty
+    }
+
+    It 'refuses a group name the file cannot store, and changes nothing' {
+        $original = $script:latin.GetBytes("# caf$($script:accented) server`r`n")
+        [System.IO.File]::WriteAllBytes($script:hostsPath, $original)
+        $script:HostsGroups = @(Get-HostsTestGroup -Name "Lab $([char]0x6771)")
+
+        Save-HostsGroups
+
+        $script:HostsStatus | Should -Match 'older text encoding'
+        [Convert]::ToBase64String([System.IO.File]::ReadAllBytes($script:hostsPath)) | Should -Be ([Convert]::ToBase64String($original))
     }
 
     It 'leaves a UTF-16 file alone and says why' {
