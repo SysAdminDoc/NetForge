@@ -113,7 +113,8 @@
   - Renew IP Address
   - Reset Winsock Catalog
   - Reset TCP/IP Stack
-  - Full Network Reset
+  - Full Network Reset, which saves your firewall rules first
+  - Restore Firewall Backup
 - **Static Routes**:
   - Add or remove selected-adapter IPv4/IPv6 manual routes with destination prefix, next hop, and route metric
   - View current manual routes for the selected adapter

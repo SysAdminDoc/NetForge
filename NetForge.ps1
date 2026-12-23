@@ -314,6 +314,7 @@ $script:AccessibilityNames = @{
     btnResetWinsock = "Reset Winsock"
     btnResetTCP = "Reset TCP IP stack"
     btnNetworkReset = "Full network reset"
+    btnRestoreFirewallBackup = "Restore firewall backup"
     txtPingTarget = "Network diagnostic target"
     btnPing = "Run ping"
     btnTraceroute = "Run traceroute"
@@ -2531,7 +2532,8 @@ function Apply-Localization {
                                         <Button x:Name="btnExportDiagnostics" Content="Export Diagnostics" Style="{StaticResource ModernButton}" Margin="0,0,12,12"/>
                                         <Button x:Name="btnResetWinsock" Content="Reset Winsock" Style="{StaticResource DangerButton}" Margin="0,0,12,12"/>
                                         <Button x:Name="btnResetTCP" Content="Reset TCP/IP Stack" Style="{StaticResource DangerButton}" Margin="0,0,12,12"/>
-                                        <Button x:Name="btnNetworkReset" Content="Full Network Reset" Style="{StaticResource DangerButton}" Margin="0,0,0,12"/>
+                                        <Button x:Name="btnNetworkReset" Content="Full Network Reset" Style="{StaticResource DangerButton}" Margin="0,0,12,12"/>
+                                        <Button x:Name="btnRestoreFirewallBackup" Content="Restore Firewall Backup" Style="{StaticResource ModernButton}" Margin="0,0,0,12"/>
                                     </WrapPanel>
                                 </Border>
 
@@ -13958,11 +13960,65 @@ function Invoke-ResetTCP {
     }
 }
 
+function Get-FirewallBackupFolder {
+    return Join-Path $script:ConfigPath "FirewallBackups"
+}
+
+function Backup-FirewallPolicy {
+    $folder = Get-FirewallBackupFolder
+    $null = New-Item -Path $folder -ItemType Directory -Force -ErrorAction Stop
+    $path = Join-Path $folder "firewall-$(Get-Date -Format 'yyyyMMdd-HHmmss-fff').wfw"
+
+    $output = netsh advfirewall export $path 2>&1 | Out-String
+    $exitCode = $LASTEXITCODE
+    $file = Get-Item -LiteralPath $path -ErrorAction SilentlyContinue
+    if ($exitCode -ne 0 -or -not $file -or $file.Length -eq 0) {
+        throw "Windows couldn't save the firewall rules to $path. $($output.Trim())"
+    }
+    return $path
+}
+
+function Restore-FirewallBackup {
+    param([string]$Path)
+
+    Update-Status "Restoring firewall rules..."
+    try {
+        $currentRules = Backup-FirewallPolicy
+        $output = netsh advfirewall import $Path 2>&1 | Out-String
+        if ($LASTEXITCODE -ne 0) { throw "Windows couldn't read $Path. $($output.Trim())" }
+
+        Set-DiagOutput "Firewall rules restored from $Path`r`nThe rules they replaced are in $currentRules"
+        Write-OperationLog -Action "Restore firewall backup" -Result "Success" -Detail $Path
+        Update-Status "Firewall rules restored from $Path" -Type Success
+    } catch {
+        Write-OperationLog -Action "Restore firewall backup" -Result "Failure" -Detail $_.Exception.Message
+        Update-Status "Firewall rules not restored. $($_.Exception.Message)" -Type Error
+    }
+}
+
+function Select-FirewallBackup {
+    $openDialog = New-Object System.Windows.Forms.OpenFileDialog
+    $openDialog.Title = "Restore Firewall Backup"
+    $openDialog.Filter = "Firewall backups (*.wfw)|*.wfw"
+    $folder = Get-FirewallBackupFolder
+    if (Test-Path -LiteralPath $folder) { $openDialog.InitialDirectory = $folder }
+    if ($openDialog.ShowDialog() -eq [System.Windows.Forms.DialogResult]::OK) {
+        Restore-FirewallBackup -Path $openDialog.FileName
+    }
+}
+
 function Invoke-NetworkReset {
-    $result = Show-MessageBox -Message "This will perform a full network reset including:`n- Winsock reset`n- TCP/IP reset`n- Firewall reset`n`nA restart WILL be required.`n`nContinue?" -Title "Full Network Reset" -Buttons YesNo -Icon Warning
+    $result = Show-MessageBox -Message "This will perform a full network reset including:`n- Winsock reset`n- TCP/IP reset`n- Firewall reset (your current rules are saved first)`n`nA restart WILL be required.`n`nContinue?" -Title "Full Network Reset" -Buttons YesNo -Icon Warning
     if ($result -ne [System.Windows.MessageBoxResult]::Yes) { return }
 
     Update-Status "Performing full network reset..."
+    try {
+        $firewallBackup = Backup-FirewallPolicy
+    } catch {
+        Update-Status "Full network reset stopped before changing anything. $($_.Exception.Message)" -Type Error
+        return
+    }
+
     try {
         $output = @()
         $output += "=== Winsock Reset ==="
@@ -13971,9 +14027,10 @@ function Invoke-NetworkReset {
         $output += netsh int ip reset 2>&1
         $output += "`n=== Firewall Reset ==="
         $output += netsh advfirewall reset 2>&1
+        $output += "The firewall rules from before the reset are in $firewallBackup"
 
         Set-DiagOutput ($output | Out-String)
-        Update-Status "Full network reset complete - RESTART REQUIRED" -Type Warning
+        Update-Status "Full network reset complete - RESTART REQUIRED. Old firewall rules: $firewallBackup" -Type Warning
 
         Show-MessageBox -Message "Network reset complete.`n`nPlease restart your computer for changes to take effect." -Title "Restart Required" -Icon Information
     } catch {
@@ -16316,6 +16373,7 @@ $btnRefreshAppRouting.Add_Click({
 $btnResetWinsock.Add_Click({ Invoke-ResetWinsock })
 $btnResetTCP.Add_Click({ Invoke-ResetTCP })
 $btnNetworkReset.Add_Click({ Invoke-NetworkReset })
+$btnRestoreFirewallBackup.Add_Click({ Select-FirewallBackup })
 $btnPing.Add_Click({ Invoke-Ping })
 $btnTraceroute.Add_Click({ Invoke-Traceroute })
 $btnMtrTrace.Add_Click({ Toggle-MtrTrace })

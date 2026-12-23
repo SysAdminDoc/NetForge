@@ -64,6 +64,7 @@
     "button.refreshHosts": "Actualizar hosts",
     "button.registerDoh": "Registrar DoH",
     "button.registerDot": "Registrar DoT",
+    "button.restoreFirewallBackup": "Restaurar copia del firewall",
     "button.releaseIp": "Liberar IP",
     "button.refreshRoutes": "Actualizar rutas",
     "button.removeSelected": "Quitar seleccionada",

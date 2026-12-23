@@ -3331,6 +3331,74 @@ Describe 'Hosts file saving' {
     }
 }
 
+Describe 'Firewall policy backup' {
+    BeforeAll {
+        Add-Type -AssemblyName PresentationFramework
+        Import-NetForgeFunction -Name @('Get-FirewallBackupFolder', 'Backup-FirewallPolicy', 'Restore-FirewallBackup', 'Invoke-NetworkReset')
+        function global:Show-MessageBox { param($Message, $Title, $Buttons, $Icon) return [System.Windows.MessageBoxResult]::Yes }
+        function global:Update-Status { param($Message, $Type) $script:FirewallStatus = "$Type|$Message" }
+        function global:Set-DiagOutput { param($Text) $script:FirewallOutput = $Text }
+        function global:Write-OperationLog { param($Action, $Result, $Detail) }
+        # Stands in for netsh.exe. An export writes the file it is given, unless the test makes it fail.
+        function global:netsh {
+            $verb = "$($args[0]) $($args[1])"
+            [void]$script:NetshCalls.Add(($args -join ' '))
+            $global:LASTEXITCODE = 0
+            if ($verb -eq "advfirewall $($script:NetshFails)") { $global:LASTEXITCODE = 1; return 'Access is denied.' }
+            if ($verb -eq 'advfirewall export' -and -not $script:NetshWritesNothing) { [System.IO.File]::WriteAllText($args[2], 'policy') }
+            return 'Ok.'
+        }
+    }
+
+    BeforeEach {
+        $script:ConfigPath = Join-Path $TestDrive "firewall $([guid]::NewGuid().ToString('N'))"
+        $script:NetshCalls = New-Object System.Collections.ArrayList
+        $script:NetshFails = ''
+        $script:NetshWritesNothing = $false
+    }
+
+    AfterAll {
+        'Show-MessageBox', 'Update-Status', 'Set-DiagOutput', 'Write-OperationLog', 'netsh' | ForEach-Object { Remove-Item -LiteralPath "function:global:$_" -ErrorAction SilentlyContinue }
+    }
+
+    It 'saves the rules before a full reset and shows where they are' {
+        Invoke-NetworkReset
+
+        $saved = @(Get-ChildItem -LiteralPath (Join-Path $script:ConfigPath 'FirewallBackups') -Filter 'firewall-*.wfw')
+        $saved.Count | Should -Be 1
+        $script:NetshCalls | Should -Be @("advfirewall export $($saved[0].FullName)", 'winsock reset', 'int ip reset', 'advfirewall reset')
+        $script:FirewallStatus | Should -Match ([regex]::Escape($saved[0].FullName))
+    }
+
+    It 'resets nothing when the rules can''t be saved (<Case>)' -ForEach @(
+        @{ Case = 'netsh reports an error'; Fails = 'export'; WritesNothing = $false }
+        @{ Case = 'no file appears'; Fails = ''; WritesNothing = $true }
+    ) {
+        $script:NetshFails = $Fails
+        $script:NetshWritesNothing = $WritesNothing
+        Invoke-NetworkReset
+
+        $script:NetshCalls.Count | Should -Be 1
+        $script:FirewallStatus | Should -Match '^Error\|Full network reset stopped before changing anything\.'
+    }
+
+    It 'saves the current rules, then imports the chosen file' {
+        Restore-FirewallBackup -Path 'C:\Backups\old rules.wfw'
+
+        $script:NetshCalls.Count | Should -Be 2
+        $script:NetshCalls[0] | Should -Match '^advfirewall export '
+        $script:NetshCalls[1] | Should -Be 'advfirewall import C:\Backups\old rules.wfw'
+        $script:FirewallStatus | Should -Be 'Success|Firewall rules restored from C:\Backups\old rules.wfw'
+    }
+
+    It 'says so when the import fails' {
+        $script:NetshFails = 'import'
+        Restore-FirewallBackup -Path 'C:\Backups\old.wfw'
+
+        $script:FirewallStatus | Should -Match '^Error\|Firewall rules not restored\..*Access is denied\.'
+    }
+}
+
 Describe 'Hosts group name security' {
     BeforeAll {
         Import-NetForgeFunction -Name @('Test-HostsGroupName')

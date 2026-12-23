@@ -64,6 +64,7 @@
     "button.refreshHosts": "Refresh Hosts",
     "button.registerDoh": "Register DoH",
     "button.registerDot": "Register DoT",
+    "button.restoreFirewallBackup": "Restore Firewall Backup",
     "button.releaseIp": "Release IP",
     "button.refreshRoutes": "Refresh Routes",
     "button.removeSelected": "Remove Selected",

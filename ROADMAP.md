@@ -49,13 +49,6 @@ From the 2026-12-23 research pass. Findings, labels and sources are in RESEARCH.
   Acceptance: With the cable unplugged, going from static to DHCP leaves `Dhcp` as `Enabled` and no manual address, both right away and after the cable is plugged back in. If not, the status bar says which setting is left.
   Complexity: S
 
-- [ ] P1 — Back up the firewall policy before Full Network Reset
-  Why: The reset wipes every custom firewall rule and NetForge keeps no copy.
-  Evidence: `Invoke-NetworkReset` (13844) runs `netsh advfirewall reset`. The command accepts `export <file>` (https://learn.microsoft.com/en-us/windows-server/administration/windows-commands/netsh-advfirewall).
-  Touches: `Invoke-NetworkReset`, a "Restore firewall backup" button on the same panel.
-  Acceptance: A reset writes a dated `.wfw` file first and stops if that fails. The status message shows its path, and the button imports it again.
-  Complexity: S
-
 - [ ] P1 — Refresh the adapter list when an adapter is added or removed
   Why: Technicians plug in USB network adapters all day, and the list stays stale until Refresh is clicked.
   Evidence: The network change handler (12350-12357) clears the cache but never calls `Refresh-AdapterList` (5235). https://github.com/KurtisLiggett/Simple-IP-Config/issues/206
