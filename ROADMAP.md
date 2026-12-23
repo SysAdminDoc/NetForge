@@ -12,13 +12,6 @@ From the 2026-12-23 research pass. Findings, labels and sources are in RESEARCH.
 
 ### P0
 
-- [ ] P0 — Give background result handlers access to the app's state
-  Why: Ping Test, Network Tools Ping, Continuous Ping, DNS Lookup, Port Scan, MTR, Reachability Wizard and Latency Histogram never show a result, and the status bar refreshes only once.
-  Evidence: Reproduced on loopback; `$script:` inside a `GetNewClosure()` block belongs to another module (https://learn.microsoft.com/en-us/dotnet/api/system.management.automation.scriptblock.getnewclosure). Three of these also fail in public v1.51.0.
-  Touches: `NetForge.ps1` handlers at 4855, 5720, 6184, 6370, 6507, 6586, 6904, 6981, 7011, 7141, 7248, 7525, 7694, 13889, 13929, 14117, 14622, 14746, 15433; `tests/NetForge.Tests.ps1`. Add one helper that takes the work, a state hashtable kept in the timer's `Tag`, and the name of a completion function, then move all 19 onto it. Its tick handler must be a plain script block without `GetNewClosure()`, because a closure also loses the app's functions when NetForge is started as `.\NetForge.ps1` from an elevated prompt.
-  Acceptance: Pester runs each handler that can target 127.0.0.1 or a local stub through to the end. The output shows the result, the button is enabled again and the running flag is false. The status bar completes three refreshes in a row. The tests pass with the script started by `-File` and by the call operator, and they fail against `aa3eaf1`.
-  Complexity: L
-
 - [ ] P0 — Stop the one-shot refresh timers after a single tick
   Why: Each apply or restore leaves a 500 ms timer running for good, which re-queries the adapter on the UI thread and overwrites what the user types in the IP editor.
   Evidence: One restore called `Update-AdapterDisplay` 10 times in 5.2 seconds. `$refreshTimer` is out of scope when the tick runs.

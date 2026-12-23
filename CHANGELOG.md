@@ -2,6 +2,16 @@
 
 All notable changes to NetForge will be documented in this file.
 
+## Unreleased
+
+- Fixed: Ping Test, Ping, Traceroute, Continuous Ping, DNS Lookup, Port Scan, MTR, the Reachability Wizard, Latency Histogram, Speed Test, RDAP and the release check show their results again, and their buttons come back when the work ends.
+- Fixed: The status bar keeps refreshing. It used to update once and then stop.
+- Fixed: NetForge no longer crashes when Windows reports a network change, such as a new address or a dropped connection.
+- Fixed: Quick DNS and profile items in the tray menu apply the entry you clicked. They used to run with an empty choice.
+- Fixed: The DNS benchmark lists every server it tested, not only one.
+- Fixed: WiFi scan, connect and disconnect, plus MAC override and revert, report how they ended and leave their buttons usable.
+- Reliability: Ping stops after 60 seconds and traceroute after 120 if Windows never answers, and the window says so.
+
 ## [v1.58.1] - 2026-09-28
 
 - Docs: Replaced the one-line pasted install command and the git-clone install option with download-first links (Releases page, and GitHub's Download ZIP for the current main branch).

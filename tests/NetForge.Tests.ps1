@@ -3145,8 +3145,7 @@ Describe 'MAC adapter restart planning' {
         $functionText = $functionAst.Extent.Text
 
         $functionText | Should -Match '\[PowerShell\]::Create\(\)'
-        $functionText | Should -Match '\.BeginInvoke\(\)'
-        $functionText | Should -Match 'DispatcherTimer'
+        $functionText | Should -Match 'Start-BackgroundWork -PowerShell'
         $functionText | Should -Match 'Start-Sleep -Milliseconds 1200'
         $functionText | Should -Match 'MacRestartRunning'
     }

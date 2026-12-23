@@ -116,7 +116,7 @@ $script:ProfileQrPayloadPrefix = "NETFORGE-PROFILE-V1:"
 $script:ProfileQrMaxPayloadLength = 2950
 $script:ProfileStoreLoadWarning = ""
 $script:ContinuousPingRunning = $false
-$script:ContinuousPingPS = $null
+$script:ContinuousPingTimer = $null
 $script:MtrRunning = $false
 $script:MtrProbeRunning = $false
 $script:MtrTimer = $null
@@ -153,10 +153,8 @@ $script:WlanInterfaceCacheTtlSec = 60
 $script:ConnectionStatusRefreshRunning = $false
 $script:ConnectionStatusRefreshPending = $false
 $script:ConnectionStatusPowerShell = $null
-$script:ConnectionStatusResultTimer = $null
 $script:MacRestartRunning = $false
 $script:MacRestartPowerShell = $null
-$script:MacRestartResultTimer = $null
 $script:ShowAdvancedAdapters = $false
 $script:EncryptedDnsHealthRunning = $false
 $script:EncryptedDnsHealthJob = $null
@@ -171,7 +169,7 @@ $script:LastNetworkSnapshot = $null
 $script:LastProfileLoadWarnings = @()
 $script:AutoProfileTimer = $null
 $script:ScheduleProfileTimer = $null
-$script:NetworkChangeHandlers = @{}
+$script:NetworkChangeTimer = $null
 $script:NetworkChangeSubscribed = $false
 $script:CachedAdapterList = $null
 $script:CachedAdapterListTimestamp = [datetime]::MinValue
@@ -3195,6 +3193,72 @@ function Show-MessageBox {
     return [System.Windows.MessageBox]::Show($Message, $Title, $Buttons, $Icon)
 }
 
+# Runs a [PowerShell] instance in the background and hands its output to a named function on the
+# UI thread: -Result (array), -ErrorMessage (empty on success) and -State (the caller's hashtable,
+# plus PowerShell). The tick handler must stay a plain script block. GetNewClosure() would move it
+# to its own module, where $script: is empty and the app's functions can be out of reach.
+function Start-BackgroundWork {
+    param(
+        [Parameter(Mandatory = $true)][System.Management.Automation.PowerShell]$PowerShell,
+        [Parameter(Mandatory = $true)][string]$OnCompleted,
+        [hashtable]$State = @{},
+        [int]$IntervalMilliseconds = 250,
+        [int]$TimeoutSeconds = 0
+    )
+
+    $State.PowerShell = $PowerShell
+    $timer = New-Object System.Windows.Threading.DispatcherTimer
+    $timer.Interval = [TimeSpan]::FromMilliseconds($IntervalMilliseconds)
+    $timer.Tag = @{
+        PowerShell = $PowerShell
+        Handle = $PowerShell.BeginInvoke()
+        OnCompleted = $OnCompleted
+        State = $State
+        TimeoutSeconds = $TimeoutSeconds
+        TimedOut = $false
+        Elapsed = [System.Diagnostics.Stopwatch]::StartNew()
+    }
+    $timer.Add_Tick({
+        param($source, $eventInfo)
+        Complete-BackgroundWork -Timer $source
+    })
+    $timer.Start()
+}
+
+function Complete-BackgroundWork {
+    param([System.Windows.Threading.DispatcherTimer]$Timer)
+
+    $work = $Timer.Tag
+    if (-not $work.Handle.IsCompleted) {
+        if (-not $work.TimedOut -and $work.TimeoutSeconds -gt 0 -and $work.Elapsed.Elapsed.TotalSeconds -gt $work.TimeoutSeconds) {
+            $work.TimedOut = $true
+            [void]$work.PowerShell.BeginStop($null, $null)
+        }
+        return
+    }
+
+    $Timer.Stop()
+    $result = @()
+    $errorMessage = ""
+    try {
+        $result = @($work.PowerShell.EndInvoke($work.Handle))
+    } catch {
+        $errorMessage = $_.Exception.Message
+    } finally {
+        $work.PowerShell.Dispose()
+    }
+    if ($work.TimedOut) {
+        $errorMessage = "Timed out after $($work.TimeoutSeconds) seconds."
+    }
+
+    try {
+        & $work.OnCompleted -Result $result -ErrorMessage $errorMessage -State $work.State
+    } catch {
+        Write-OperationLog -Action $work.OnCompleted -Result "Failed" -Detail $_.Exception.Message
+        Update-Status "Could not show the result: $($_.Exception.Message)" -Type Error
+    }
+}
+
 Register-CrashHandler
 
 function Set-ThemeBrushColor {
@@ -4795,24 +4859,56 @@ function Set-MacRestartControlState {
     if ($script:btnRevertMac) { $script:btnRevertMac.IsEnabled = -not $Running }
 }
 
+function Complete-MacAdapterRestart {
+    param(
+        [bool]$Success,
+        [string]$Message,
+        [hashtable]$State
+    )
+
+    if ($Success) {
+        Update-Status "$($State.DoneText) $Message" -Type Success
+        Refresh-AdapterList
+        return
+    }
+
+    Update-Status "$($State.FailedText): $Message" -Type Error
+    Show-MessageBox -Message "$($State.DialogText):`n$Message" -Title $State.DialogTitle -Icon Error
+}
+
+function Complete-MacRestartWork {
+    param($Result, [string]$ErrorMessage, [hashtable]$State)
+
+    $script:MacRestartPowerShell = $null
+    $script:MacRestartRunning = $false
+    Set-MacRestartControlState -Running $false
+
+    $outcome = @($Result)[0]
+    if (-not $ErrorMessage -and -not $outcome) { $ErrorMessage = "Adapter restart returned no result." }
+    if ($ErrorMessage) {
+        Complete-MacAdapterRestart -Success $false -Message $ErrorMessage -State $State
+    } else {
+        Complete-MacAdapterRestart -Success $outcome.Success -Message $outcome.Message -State $State
+    }
+}
+
 function Invoke-AdapterRestartForMac {
     param(
         $Adapter,
-        [scriptblock]$OnCompleted,
-        [scriptblock]$OnFailed
+        [hashtable]$State
     )
 
     $plan = Get-AdapterRestartPlan -Adapter $Adapter
     if (-not $plan.IsValid) {
-        if ($OnFailed) { [void](& $OnFailed $plan.Message) }
+        [void](Complete-MacAdapterRestart -Success $false -Message $plan.Message -State $State)
         return $false
     }
     if (-not $plan.ShouldRestart) {
-        if ($OnCompleted) { [void](& $OnCompleted $plan.Message) }
+        [void](Complete-MacAdapterRestart -Success $true -Message $plan.Message -State $State)
         return $true
     }
     if ($script:MacRestartRunning) {
-        if ($OnFailed) { [void](& $OnFailed "An adapter restart is already in progress.") }
+        [void](Complete-MacAdapterRestart -Success $false -Message "An adapter restart is already in progress." -State $State)
         return $false
     }
 
@@ -4847,42 +4943,15 @@ function Invoke-AdapterRestartForMac {
     }).AddArgument($plan.AdapterName) | Out-Null
 
     try {
-        $handle = $ps.BeginInvoke()
-        $timer = New-Object System.Windows.Threading.DispatcherTimer
-        $timer.Interval = [TimeSpan]::FromMilliseconds(200)
         $script:MacRestartPowerShell = $ps
-        $script:MacRestartResultTimer = $timer
-        $timer.Add_Tick({
-            if ($handle.IsCompleted) {
-                $timer.Stop()
-                try {
-                    $result = $ps.EndInvoke($handle) | Select-Object -First 1
-                    if ($result -and $result.Success) {
-                        if ($OnCompleted) { [void](& $OnCompleted $result.Message) }
-                    } else {
-                        $message = if ($result -and $result.Message) { [string]$result.Message } else { "Adapter restart returned no result." }
-                        if ($OnFailed) { [void](& $OnFailed $message) }
-                    }
-                } catch {
-                    if ($OnFailed) { [void](& $OnFailed $_.Exception.Message) }
-                } finally {
-                    $ps.Dispose()
-                    if ($script:MacRestartPowerShell -eq $ps) { $script:MacRestartPowerShell = $null }
-                    if ($script:MacRestartResultTimer -eq $timer) { $script:MacRestartResultTimer = $null }
-                    $script:MacRestartRunning = $false
-                    Set-MacRestartControlState -Running $false
-                }
-            }
-        }.GetNewClosure())
-        $timer.Start()
+        Start-BackgroundWork -PowerShell $ps -OnCompleted 'Complete-MacRestartWork' -State $State -IntervalMilliseconds 200
         return $true
     } catch {
         $ps.Dispose()
         $script:MacRestartPowerShell = $null
-        $script:MacRestartResultTimer = $null
         $script:MacRestartRunning = $false
         Set-MacRestartControlState -Running $false
-        if ($OnFailed) { [void](& $OnFailed $_.Exception.Message) }
+        [void](Complete-MacAdapterRestart -Success $false -Message $_.Exception.Message -State $State)
         return $false
     }
 }
@@ -4914,17 +4983,12 @@ function Invoke-MacOverride {
     Update-Status "Applying MAC override to $($adapter.Name)..."
     try {
         New-ItemProperty -LiteralPath $registryPath -Name NetworkAddress -Value $cleanMac -PropertyType String -Force -ErrorAction Stop | Out-Null
-        $onCompleted = {
-            param($restartMessage)
-            Update-Status "MAC override $cleanMac applied. $restartMessage" -Type Success
-            Refresh-AdapterList
-        }.GetNewClosure()
-        $onFailed = {
-            param($errorMessage)
-            Update-Status "MAC override failed: $errorMessage" -Type Error
-            Show-MessageBox -Message "Failed to apply MAC override:`n$errorMessage" -Title "MAC Override Failed" -Icon Error
-        }.GetNewClosure()
-        [void](Invoke-AdapterRestartForMac -Adapter $adapter -OnCompleted $onCompleted -OnFailed $onFailed)
+        [void](Invoke-AdapterRestartForMac -Adapter $adapter -State @{
+            DoneText = "MAC override $cleanMac applied."
+            FailedText = "MAC override failed"
+            DialogText = "Failed to apply MAC override"
+            DialogTitle = "MAC Override Failed"
+        })
     } catch {
         Update-Status "MAC override failed: $($_.Exception.Message)" -Type Error
         Show-MessageBox -Message "Failed to apply MAC override:`n$($_.Exception.Message)" -Title "MAC Override Failed" -Icon Error
@@ -4947,17 +5011,12 @@ function Invoke-MacRevert {
     Update-Status "Reverting MAC override on $($adapter.Name)..."
     try {
         Remove-ItemProperty -LiteralPath $registryPath -Name NetworkAddress -ErrorAction SilentlyContinue
-        $onCompleted = {
-            param($restartMessage)
-            Update-Status "MAC override removed. $restartMessage" -Type Success
-            Refresh-AdapterList
-        }.GetNewClosure()
-        $onFailed = {
-            param($errorMessage)
-            Update-Status "MAC revert failed: $errorMessage" -Type Error
-            Show-MessageBox -Message "Failed to revert MAC override:`n$errorMessage" -Title "MAC Revert Failed" -Icon Error
-        }.GetNewClosure()
-        [void](Invoke-AdapterRestartForMac -Adapter $adapter -OnCompleted $onCompleted -OnFailed $onFailed)
+        [void](Invoke-AdapterRestartForMac -Adapter $adapter -State @{
+            DoneText = "MAC override removed."
+            FailedText = "MAC revert failed"
+            DialogText = "Failed to revert MAC override"
+            DialogTitle = "MAC Revert Failed"
+        })
     } catch {
         Update-Status "MAC revert failed: $($_.Exception.Message)" -Type Error
         Show-MessageBox -Message "Failed to revert MAC override:`n$($_.Exception.Message)" -Title "MAC Revert Failed" -Icon Error
@@ -5657,6 +5716,24 @@ function Show-ConnectionStatusSnapshot {
     }
 }
 
+function Complete-ConnectionStatusRefresh {
+    param($Result, [string]$ErrorMessage, [hashtable]$State)
+
+    $script:ConnectionStatusPowerShell = $null
+    $script:ConnectionStatusRefreshRunning = $false
+
+    if ($ErrorMessage) {
+        Write-OperationLog -Action "Update connection status" -Result "Warning" -Detail $ErrorMessage
+    } else {
+        Show-ConnectionStatusSnapshot -Snapshot @($Result)[0]
+    }
+
+    if ($script:ConnectionStatusRefreshPending) {
+        $script:ConnectionStatusRefreshPending = $false
+        Update-ConnectionStatus
+    }
+}
+
 function Update-ConnectionStatus {
     if ($script:ConnectionStatusRefreshRunning) {
         $script:ConnectionStatusRefreshPending = $true
@@ -5712,33 +5789,8 @@ function Update-ConnectionStatus {
         }
     }).AddArgument($cachedWlanOutput) | Out-Null
 
-    $handle = $ps.BeginInvoke()
-    $timer = New-Object System.Windows.Threading.DispatcherTimer
-    $timer.Interval = [TimeSpan]::FromMilliseconds(250)
     $script:ConnectionStatusPowerShell = $ps
-    $script:ConnectionStatusResultTimer = $timer
-    $timer.Add_Tick({
-        if ($handle.IsCompleted) {
-            $timer.Stop()
-            try {
-                $snapshot = $ps.EndInvoke($handle) | Select-Object -First 1
-                Show-ConnectionStatusSnapshot -Snapshot $snapshot
-            } catch {
-                Write-OperationLog -Action "Update connection status" -Result "Warning" -Detail $_.Exception.Message
-            } finally {
-                $ps.Dispose()
-                if ($script:ConnectionStatusPowerShell -eq $ps) { $script:ConnectionStatusPowerShell = $null }
-                if ($script:ConnectionStatusResultTimer -eq $timer) { $script:ConnectionStatusResultTimer = $null }
-                $script:ConnectionStatusRefreshRunning = $false
-            }
-
-            if ($script:ConnectionStatusRefreshPending) {
-                $script:ConnectionStatusRefreshPending = $false
-                Update-ConnectionStatus
-            }
-        }
-    }.GetNewClosure())
-    $timer.Start()
+    Start-BackgroundWork -PowerShell $ps -OnCompleted 'Complete-ConnectionStatusRefresh'
 }
 
 function Update-WifiInfo {
@@ -6008,6 +6060,22 @@ function Show-WifiNetworkList {
     Show-WifiActionState
 }
 
+function Complete-WifiNetworkScan {
+    param($Result, [string]$ErrorMessage, [hashtable]$State)
+
+    $script:WifiScanRunning = $false
+    $script:btnWifiRefresh.IsEnabled = $true
+
+    $scan = @($Result)[0]
+    if (-not $ErrorMessage -and $scan.Success) {
+        Show-WifiNetworkList -Networks $scan.Networks -InterfaceName $scan.InterfaceName -Message $scan.Message
+    } else {
+        $reason = if ($ErrorMessage) { $ErrorMessage } else { $scan.Message }
+        Show-WifiNetworkList -Networks @() -InterfaceName $null -Message "WiFi scan failed: $reason"
+    }
+    Show-WifiActionState
+}
+
 function Invoke-WifiNetworkScan {
     if ($script:WifiScanRunning) { return }
 
@@ -6019,7 +6087,7 @@ function Invoke-WifiNetworkScan {
     Update-Status "Scanning WiFi networks..."
 
     $ps = [PowerShell]::Create()
-    $ps.AddScript({
+    $null = $ps.AddScript({
         function ConvertTo-NetworkObject {
             param(
                 [hashtable]$Data,
@@ -6178,31 +6246,27 @@ function Invoke-WifiNetworkScan {
         }
     })
 
-    $handle = $ps.BeginInvoke()
-    $timer = New-Object System.Windows.Threading.DispatcherTimer
-    $timer.Interval = [TimeSpan]::FromMilliseconds(250)
-    $timer.Add_Tick({
-        if ($handle.IsCompleted) {
-            try {
-                $result = $ps.EndInvoke($handle) | Select-Object -First 1
-                if ($result.Success) {
-                    Show-WifiNetworkList -Networks $result.Networks -InterfaceName $result.InterfaceName -Message $result.Message
-                } else {
-                    Show-WifiNetworkList -Networks @() -InterfaceName $null -Message "WiFi scan failed: $($result.Message)"
-                }
-            } catch {
-                Show-WifiNetworkList -Networks @() -InterfaceName $null -Message "WiFi scan failed: $($_.Exception.Message)"
-            } finally {
-                $ps.Dispose()
-            }
+    Start-BackgroundWork -PowerShell $ps -OnCompleted 'Complete-WifiNetworkScan'
+}
 
-            $script:WifiScanRunning = $false
-            $script:btnWifiRefresh.IsEnabled = $true
-            Show-WifiActionState
-            $timer.Stop()
-        }
-    }.GetNewClosure())
-    $timer.Start()
+function Complete-WifiConnect {
+    param($Result, [string]$ErrorMessage, [hashtable]$State)
+
+    $script:btnWifiRefresh.IsEnabled = $true
+    Show-WifiActionState
+
+    $outcome = @($Result)[0]
+    if (-not $ErrorMessage -and $outcome.Success) {
+        $script:txtWifiPassword.Password = ""
+        Update-Status $outcome.Message -Type Success
+        Update-ConnectionStatus
+        Invoke-WifiNetworkScan
+        return
+    }
+
+    $reason = if ($ErrorMessage) { $ErrorMessage } else { $outcome.Message }
+    Update-Status "WiFi connect failed: $reason" -Type Error
+    Show-MessageBox -Message "Failed to connect to WiFi network:`n$reason" -Title "WiFi Connect Failed" -Icon Error
 }
 
 function Invoke-WifiConnect {
@@ -6229,7 +6293,7 @@ function Invoke-WifiConnect {
     Update-Status "Connecting to WiFi network '$($network.SSID)'..."
 
     $ps = [PowerShell]::Create()
-    $ps.AddScript({
+    $null = $ps.AddScript({
         param($ssid, $profileName, $hasProfile, $authentication, $encryption, $wifiKey, $interfaceName)
 
         function ConvertTo-XmlText {
@@ -6364,34 +6428,25 @@ $($security.SharedKey)
         }
     }).AddArgument($network.SSID).AddArgument($network.ProfileName).AddArgument([bool]$network.HasProfile).AddArgument($network.Authentication).AddArgument($network.Encryption).AddArgument($wifiKey).AddArgument($script:WifiInterfaceName)
 
-    $handle = $ps.BeginInvoke()
-    $timer = New-Object System.Windows.Threading.DispatcherTimer
-    $timer.Interval = [TimeSpan]::FromMilliseconds(250)
-    $timer.Add_Tick({
-        if ($handle.IsCompleted) {
-            try {
-                $result = $ps.EndInvoke($handle) | Select-Object -First 1
-                if ($result.Success) {
-                    $script:txtWifiPassword.Password = ""
-                    Update-Status $result.Message -Type Success
-                    Update-ConnectionStatus
-                    Invoke-WifiNetworkScan
-                } else {
-                    Update-Status "WiFi connect failed: $($result.Message)" -Type Error
-                    Show-MessageBox -Message "Failed to connect to WiFi network:`n$($result.Message)" -Title "WiFi Connect Failed" -Icon Error
-                }
-            } catch {
-                Update-Status "WiFi connect failed: $($_.Exception.Message)" -Type Error
-            } finally {
-                $ps.Dispose()
-            }
+    Start-BackgroundWork -PowerShell $ps -OnCompleted 'Complete-WifiConnect'
+}
 
-            $script:btnWifiRefresh.IsEnabled = $true
-            Show-WifiActionState
-            $timer.Stop()
-        }
-    }.GetNewClosure())
-    $timer.Start()
+function Complete-WifiDisconnect {
+    param($Result, [string]$ErrorMessage, [hashtable]$State)
+
+    Show-WifiActionState
+
+    $outcome = @($Result)[0]
+    if (-not $ErrorMessage -and $outcome.Success) {
+        Update-Status $outcome.Message -Type Success
+        Update-ConnectionStatus
+        Invoke-WifiNetworkScan
+        return
+    }
+
+    $reason = if ($ErrorMessage) { $ErrorMessage } else { $outcome.Message }
+    Update-Status "WiFi disconnect failed: $reason" -Type Error
+    Show-MessageBox -Message "Failed to disconnect WiFi:`n$reason" -Title "WiFi Disconnect Failed" -Icon Error
 }
 
 function Invoke-WifiDisconnect {
@@ -6399,7 +6454,7 @@ function Invoke-WifiDisconnect {
     Update-Status "Disconnecting WiFi..."
 
     $ps = [PowerShell]::Create()
-    $ps.AddScript({
+    $null = $ps.AddScript({
         param($interfaceName)
 
         try {
@@ -6423,32 +6478,26 @@ function Invoke-WifiDisconnect {
         }
     }).AddArgument($script:WifiInterfaceName)
 
-    $handle = $ps.BeginInvoke()
-    $timer = New-Object System.Windows.Threading.DispatcherTimer
-    $timer.Interval = [TimeSpan]::FromMilliseconds(250)
-    $timer.Add_Tick({
-        if ($handle.IsCompleted) {
-            try {
-                $result = $ps.EndInvoke($handle) | Select-Object -First 1
-                if ($result.Success) {
-                    Update-Status $result.Message -Type Success
-                    Update-ConnectionStatus
-                    Invoke-WifiNetworkScan
-                } else {
-                    Update-Status "WiFi disconnect failed: $($result.Message)" -Type Error
-                    Show-MessageBox -Message "Failed to disconnect WiFi:`n$($result.Message)" -Title "WiFi Disconnect Failed" -Icon Error
-                }
-            } catch {
-                Update-Status "WiFi disconnect failed: $($_.Exception.Message)" -Type Error
-            } finally {
-                $ps.Dispose()
-            }
+    Start-BackgroundWork -PowerShell $ps -OnCompleted 'Complete-WifiDisconnect'
+}
 
-            Show-WifiActionState
-            $timer.Stop()
-        }
-    }.GetNewClosure())
-    $timer.Start()
+function Complete-PublicIpLookup {
+    param($Result, [string]$ErrorMessage, [hashtable]$State)
+
+    $info = @($Result)[0]
+    if ($ErrorMessage -or -not $info) {
+        $script:txtConnPublicIP.Text = "Error"
+        Write-OperationLog -Action "PublicIPLookup" -Result "Error" -Detail $ErrorMessage
+    } elseif ($info.Success) {
+        $script:CachedPublicIP = $info.IP
+        $script:txtConnPublicIP.Text = $info.IP
+        Write-OperationLog -Action "PublicIPLookup" -Result "Success" -Detail "Endpoint=$($info.Endpoint)"
+        Set-EndpointPolicyStatus -Message "Last public-IP endpoint: $($info.Endpoint)."
+    } else {
+        $script:txtConnPublicIP.Text = "Error"
+        Write-OperationLog -Action "PublicIPLookup" -Result "Error" -Detail "Endpoint=$($info.Endpoint); $($info.Error)"
+        Set-EndpointPolicyStatus -Message "Public-IP lookup failed. Last endpoint: $($info.Endpoint)."
+    }
 }
 
 function Update-PublicIP {
@@ -6464,7 +6513,7 @@ function Update-PublicIP {
 
     $endpointList = @(Get-PublicIpEndpointList | Where-Object { Test-HttpsEndpointUri -Uri $_ })
     $ps = [PowerShell]::Create()
-    $ps.AddScript({
+    $null = $ps.AddScript({
         param(
             [string[]]$EndpointList,
             [string]$AppVersion
@@ -6500,42 +6549,60 @@ function Update-PublicIP {
         }
     }).AddArgument($endpointList).AddArgument($script:AppVersion)
 
-    $handle = $ps.BeginInvoke()
-
-    $timer = New-Object System.Windows.Threading.DispatcherTimer
-    $timer.Interval = [TimeSpan]::FromMilliseconds(500)
-    $timer.Add_Tick({
-        if ($handle.IsCompleted) {
-            try {
-                $result = $ps.EndInvoke($handle)
-                if ($result -and $result.Count -gt 0) {
-                    $info = $result[0]
-                    if ($info.Success) {
-                        $script:CachedPublicIP = $info.IP
-                        $script:txtConnPublicIP.Text = $info.IP
-                        Write-OperationLog -Action "PublicIPLookup" -Result "Success" -Detail "Endpoint=$($info.Endpoint)"
-                        Set-EndpointPolicyStatus -Message "Last public-IP endpoint: $($info.Endpoint)."
-                    } else {
-                        $script:txtConnPublicIP.Text = "Error"
-                        Write-OperationLog -Action "PublicIPLookup" -Result "Error" -Detail "Endpoint=$($info.Endpoint); $($info.Error)"
-                        Set-EndpointPolicyStatus -Message "Public-IP lookup failed. Last endpoint: $($info.Endpoint)."
-                    }
-                }
-            } catch {
-                $script:txtConnPublicIP.Text = "Error"
-                Write-OperationLog -Action "PublicIPLookup" -Result "Error" -Detail $_.Exception.Message
-            } finally {
-                $ps.Dispose()
-            }
-            $timer.Stop()
-        }
-    }.GetNewClosure())
-    $timer.Start()
+    Start-BackgroundWork -PowerShell $ps -OnCompleted 'Complete-PublicIpLookup' -IntervalMilliseconds 500
 }
 
 # ============================================================================
 # PING / LATENCY MONITOR FUNCTIONS
 # ============================================================================
+function Complete-DiagPingTest {
+    param($Result, [string]$ErrorMessage, [hashtable]$State)
+
+    $script:btnDiagPing.IsEnabled = $true
+    $info = @($Result)[0]
+    if ($ErrorMessage -or -not $info) {
+        $script:txtPingLog.Text = "Error running ping test. $ErrorMessage"
+        Update-Status "Ping test failed" -Type Error
+        return
+    }
+
+    $allResults = $info.Results
+    $lost = $info.Lost
+    $successful = $allResults | Where-Object { $_ -ge 0 }
+
+    $sb = New-Object System.Text.StringBuilder
+    $sb.AppendLine("Ping results for $($State.Target) (10 pings):") | Out-Null
+    $sb.AppendLine("=" * 40) | Out-Null
+    $seq = 0
+    foreach ($r in $allResults) {
+        $seq++
+        if ($r -ge 0) {
+            $sb.AppendLine("  Seq $seq : ${r}ms") | Out-Null
+        } else {
+            $sb.AppendLine("  Seq $seq : Request timed out") | Out-Null
+        }
+    }
+    $script:txtPingLog.Text = $sb.ToString()
+
+    $script:pnlPingStats.Visibility = "Visible"
+    if ($successful -and @($successful).Count -gt 0) {
+        $successArr = @($successful)
+        $minVal = ($successArr | Measure-Object -Minimum).Minimum
+        $maxVal = ($successArr | Measure-Object -Maximum).Maximum
+        $avgVal = [math]::Round(($successArr | Measure-Object -Average).Average, 1)
+        $script:txtPingMin.Text = $minVal.ToString()
+        $script:txtPingAvg.Text = $avgVal.ToString()
+        $script:txtPingMax.Text = $maxVal.ToString()
+    } else {
+        $script:txtPingMin.Text = "--"
+        $script:txtPingAvg.Text = "--"
+        $script:txtPingMax.Text = "--"
+    }
+    $lossPercent = [math]::Round(($lost / 10) * 100, 0)
+    $script:txtPingLoss.Text = $lossPercent.ToString()
+    Update-Status "Ping test complete"
+}
+
 function Invoke-DiagPingTest {
     $target = $script:txtDiagPingTarget.Text.Trim()
     if ([string]::IsNullOrWhiteSpace($target)) {
@@ -6553,7 +6620,7 @@ function Invoke-DiagPingTest {
     Update-Status "Running ping test to $target..."
 
     $ps = [PowerShell]::Create()
-    $ps.AddScript({
+    $null = $ps.AddScript({
         param($t)
         $results = @()
         $lost = 0
@@ -6579,62 +6646,7 @@ function Invoke-DiagPingTest {
         }
     }).AddArgument($target)
 
-    $handle = $ps.BeginInvoke()
-
-    $timer = New-Object System.Windows.Threading.DispatcherTimer
-    $timer.Interval = [TimeSpan]::FromMilliseconds(500)
-    $timer.Add_Tick({
-        if ($handle.IsCompleted) {
-            try {
-                $data = $ps.EndInvoke($handle)
-                if ($data -and $data.Count -gt 0) {
-                    $info = $data[0]
-                    $allResults = $info.Results
-                    $lost = $info.Lost
-                    $successful = $allResults | Where-Object { $_ -ge 0 }
-
-                    $sb = New-Object System.Text.StringBuilder
-                    $sb.AppendLine("Ping results for $target (10 pings):") | Out-Null
-                    $sb.AppendLine("=" * 40) | Out-Null
-                    $seq = 0
-                    foreach ($r in $allResults) {
-                        $seq++
-                        if ($r -ge 0) {
-                            $sb.AppendLine("  Seq $seq : ${r}ms") | Out-Null
-                        } else {
-                            $sb.AppendLine("  Seq $seq : Request timed out") | Out-Null
-                        }
-                    }
-                    $script:txtPingLog.Text = $sb.ToString()
-
-                    $script:pnlPingStats.Visibility = "Visible"
-                    if ($successful -and @($successful).Count -gt 0) {
-                        $successArr = @($successful)
-                        $minVal = ($successArr | Measure-Object -Minimum).Minimum
-                        $maxVal = ($successArr | Measure-Object -Maximum).Maximum
-                        $avgVal = [math]::Round(($successArr | Measure-Object -Average).Average, 1)
-                        $script:txtPingMin.Text = $minVal.ToString()
-                        $script:txtPingAvg.Text = $avgVal.ToString()
-                        $script:txtPingMax.Text = $maxVal.ToString()
-                    } else {
-                        $script:txtPingMin.Text = "--"
-                        $script:txtPingAvg.Text = "--"
-                        $script:txtPingMax.Text = "--"
-                    }
-                    $lossPercent = [math]::Round(($lost / 10) * 100, 0)
-                    $script:txtPingLoss.Text = $lossPercent.ToString()
-                }
-            } catch {
-                $script:txtPingLog.Text = "Error running ping test."
-            } finally {
-                $ps.Dispose()
-            }
-            $script:btnDiagPing.IsEnabled = $true
-            Update-Status "Ping test complete"
-            $timer.Stop()
-        }
-    }.GetNewClosure())
-    $timer.Start()
+    Start-BackgroundWork -PowerShell $ps -OnCompleted 'Complete-DiagPingTest' -State @{ Target = $target } -IntervalMilliseconds 500
 }
 
 function Resolve-LatencyHistogramDuration {
@@ -6820,6 +6832,32 @@ function Format-LatencyHistogramReport {
     return $sb.ToString()
 }
 
+function Complete-LatencyHistogram {
+    param($Result, [string]$ErrorMessage, [hashtable]$State)
+
+    $script:LatencyHistogramRunning = $false
+    $script:btnLatencyHistogram.IsEnabled = $true
+    $script:btnLatencyHistogram.Content = Get-UiString -Key "button.latencyHistogram.idle" -DefaultValue "Latency Histogram"
+
+    if ($ErrorMessage) {
+        $script:txtPingLog.Text = "Error running latency histogram: $ErrorMessage"
+        Write-OperationLog -Action "LatencyHistogram" -Result "Error" -Detail $ErrorMessage
+        Update-Status "Latency histogram failed" -Type Error
+        return
+    }
+
+    $summary = Get-LatencyHistogramSummary -Samples $Result -Target $State.Target -DurationSeconds $State.Seconds
+    $script:txtPingLog.Text = Format-LatencyHistogramReport -Summary $summary
+    $script:pnlPingStats.Visibility = "Visible"
+    $script:txtPingMin.Text = if ($null -ne $summary.MinMs) { $summary.MinMs.ToString() } else { "--" }
+    $script:txtPingAvg.Text = if ($null -ne $summary.AvgMs) { $summary.AvgMs.ToString() } else { "--" }
+    $script:txtPingMax.Text = if ($null -ne $summary.MaxMs) { $summary.MaxMs.ToString() } else { "--" }
+    $script:txtPingLoss.Text = $summary.LossPercent.ToString()
+    $script:svPingLog.ScrollToEnd()
+    Write-OperationLog -Action "LatencyHistogram" -Result "Complete" -Detail "Target=$($State.Target); Duration=$($State.Seconds); Samples=$($summary.SampleCount); Loss=$($summary.LossPercent)%"
+    Update-Status "Latency histogram complete for $($State.Target)" -Type Success
+}
+
 function Invoke-LatencyHistogram {
     if ($script:LatencyHistogramRunning) { return }
 
@@ -6849,7 +6887,7 @@ function Invoke-LatencyHistogram {
     Update-Status "Running latency histogram to $target for $($duration.Seconds) seconds..."
 
     $ps = [PowerShell]::Create()
-    $ps.AddScript({
+    $null = $ps.AddScript({
         param(
             [string]$Target,
             [int]$Seconds
@@ -6898,38 +6936,64 @@ function Invoke-LatencyHistogram {
         return $samples
     }).AddArgument($target).AddArgument($duration.Seconds)
 
-    $handle = $ps.BeginInvoke()
-    $timer = New-Object System.Windows.Threading.DispatcherTimer
-    $timer.Interval = [TimeSpan]::FromMilliseconds(500)
-    $timer.Add_Tick({
-        if ($handle.IsCompleted) {
-            try {
-                $samples = @($ps.EndInvoke($handle))
-                $summary = Get-LatencyHistogramSummary -Samples $samples -Target $target -DurationSeconds $duration.Seconds
-                $script:txtPingLog.Text = Format-LatencyHistogramReport -Summary $summary
-                $script:pnlPingStats.Visibility = "Visible"
-                $script:txtPingMin.Text = if ($null -ne $summary.MinMs) { $summary.MinMs.ToString() } else { "--" }
-                $script:txtPingAvg.Text = if ($null -ne $summary.AvgMs) { $summary.AvgMs.ToString() } else { "--" }
-                $script:txtPingMax.Text = if ($null -ne $summary.MaxMs) { $summary.MaxMs.ToString() } else { "--" }
-                $script:txtPingLoss.Text = $summary.LossPercent.ToString()
-                Write-OperationLog -Action "LatencyHistogram" -Result "Complete" -Detail "Target=$target; Duration=$($duration.Seconds); Samples=$($summary.SampleCount); Loss=$($summary.LossPercent)%"
-                Update-Status "Latency histogram complete for $target" -Type Success
-                $script:svPingLog.ScrollToEnd()
-            } catch {
-                $script:txtPingLog.Text = "Error running latency histogram: $($_.Exception.Message)"
-                Write-OperationLog -Action "LatencyHistogram" -Result "Error" -Detail $_.Exception.Message
-                Update-Status "Latency histogram failed" -Type Error
-            } finally {
-                $ps.Dispose()
-            }
+    Start-BackgroundWork -PowerShell $ps -OnCompleted 'Complete-LatencyHistogram' -State @{ Target = $target; Seconds = $duration.Seconds } -IntervalMilliseconds 500
+}
 
-            $script:LatencyHistogramRunning = $false
-            $script:btnLatencyHistogram.IsEnabled = $true
-            $script:btnLatencyHistogram.Content = Get-UiString -Key "button.latencyHistogram.idle" -DefaultValue "Latency Histogram"
-            $timer.Stop()
+function Invoke-ContinuousPingProbe {
+    if (-not $script:ContinuousPingTimer) { return }
+    $session = $script:ContinuousPingTimer.Tag
+    if ($session.Busy) { return }
+    $session.Busy = $true
+
+    $ps = [PowerShell]::Create()
+    $null = $ps.AddScript({
+        param($target)
+        try {
+            $ping = New-Object System.Net.NetworkInformation.Ping
+            $reply = $ping.Send($target, 3000)
+            $ping.Dispose()
+            if ($reply.Status -eq 'Success') {
+                return @{ Time = $reply.RoundtripTime; Status = "OK" }
+            } else {
+                return @{ Time = -1; Status = $reply.Status.ToString() }
+            }
+        } catch {
+            return @{ Time = -1; Status = "Error" }
         }
-    }.GetNewClosure())
-    $timer.Start()
+    }).AddArgument($session.Target)
+    Start-BackgroundWork -PowerShell $ps -OnCompleted 'Complete-ContinuousPingProbe' -State @{ Session = $session } -IntervalMilliseconds 200
+}
+
+function Complete-ContinuousPingProbe {
+    param($Result, [string]$ErrorMessage, [hashtable]$State)
+
+    $session = $State.Session
+    $session.Busy = $false
+    if (-not $script:ContinuousPingTimer -or -not [object]::ReferenceEquals($script:ContinuousPingTimer.Tag, $session)) { return }
+
+    $info = @($Result)[0]
+    if (-not $info) { $info = @{ Time = -1; Status = "Error" } }
+    $session.Count++
+    $ts = Get-Date -Format "HH:mm:ss"
+
+    $run = New-Object System.Windows.Documents.Run
+    if ($info.Time -ge 0) {
+        $ms = $info.Time
+        $run.Text = "[$ts] #$($session.Count) Reply from $($session.Target) : ${ms}ms`n"
+        $run.Foreground = $window.Resources["AccentGreenBrush"]
+        if ($ms -gt 100) { $run.Foreground = $window.Resources["AccentRedBrush"] }
+        elseif ($ms -gt 50) { $run.Foreground = $window.Resources["AccentOrangeBrush"] }
+    } else {
+        $run.Text = "[$ts] #$($session.Count) Request timed out ($($info.Status))`n"
+        $run.Foreground = $window.Resources["AccentRedBrush"]
+    }
+    $script:txtPingLog.Inlines.Add($run)
+
+    # Keep only last 100 lines
+    while ($script:txtPingLog.Inlines.Count -gt 100) {
+        [void]$script:txtPingLog.Inlines.Remove($script:txtPingLog.Inlines.FirstInline)
+    }
+    $script:svPingLog.ScrollToEnd()
 }
 
 function Toggle-ContinuousPing {
@@ -6940,15 +7004,6 @@ function Toggle-ContinuousPing {
         if ($script:ContinuousPingTimer) {
             $script:ContinuousPingTimer.Stop()
             $script:ContinuousPingTimer = $null
-        }
-        if ($script:ContinuousPingPS) {
-            try {
-                $script:ContinuousPingPS.Stop()
-                $script:ContinuousPingPS.Dispose()
-            } catch {
-                Write-OperationLog -Action "Stop continuous ping" -Result "Warning" -Detail $_.Exception.Message
-            }
-            $script:ContinuousPingPS = $null
         }
         Update-Status "Continuous ping stopped"
         return
@@ -6970,99 +7025,42 @@ function Toggle-ContinuousPing {
     $script:txtPingLog.Inlines.Clear()
     Update-Status "Continuous ping running to $target..."
 
-    $script:PingCounter = 0
-
-    $pingTimer = New-Object System.Windows.Threading.DispatcherTimer
-    $pingTimer.Interval = [TimeSpan]::FromSeconds(2)
-    $pingTimer.Tag = $target
-
-    $script:ContinuousPingProbeInFlight = $false
-
-    $pingTimer.Add_Tick({
-        if (-not $script:ContinuousPingRunning) {
-            $pingTimer.Stop()
-            return
-        }
-        if ($script:ContinuousPingProbeInFlight) { return }
-        $script:ContinuousPingProbeInFlight = $true
-
-        $t = $pingTimer.Tag
-        $ps = [PowerShell]::Create()
-        $ps.AddScript({
-            param($target)
-            try {
-                $ping = New-Object System.Net.NetworkInformation.Ping
-                $reply = $ping.Send($target, 3000)
-                $ping.Dispose()
-                if ($reply.Status -eq 'Success') {
-                    return @{ Time = $reply.RoundtripTime; Status = "OK" }
-                } else {
-                    return @{ Time = -1; Status = $reply.Status.ToString() }
-                }
-            } catch {
-                return @{ Time = -1; Status = "Error" }
-            }
-        }).AddArgument($t)
-
-        $handle = $ps.BeginInvoke()
-
-        $resultTimer = New-Object System.Windows.Threading.DispatcherTimer
-        $resultTimer.Interval = [TimeSpan]::FromMilliseconds(200)
-        $resultTimer.Add_Tick({
-            if ($handle.IsCompleted) {
-                try {
-                    $data = $ps.EndInvoke($handle)
-                    if ($data -and $data.Count -gt 0) {
-                        $info = $data[0]
-                        $script:PingCounter++
-                        $ts = Get-Date -Format "HH:mm:ss"
-
-                        if ($info.Time -ge 0) {
-                            $ms = $info.Time
-                            $brush = $window.Resources["AccentGreenBrush"]
-                            if ($ms -gt 100) { $brush = $window.Resources["AccentRedBrush"] }
-                            elseif ($ms -gt 50) { $brush = $window.Resources["AccentOrangeBrush"] }
-
-                            $run = New-Object System.Windows.Documents.Run
-                            $run.Text = "[$ts] #$($script:PingCounter) Reply from $t : ${ms}ms`n"
-                            $run.Foreground = $brush
-                        } else {
-                            $run = New-Object System.Windows.Documents.Run
-                            $run.Text = "[$ts] #$($script:PingCounter) Request timed out ($($info.Status))`n"
-                            $run.Foreground = $window.Resources["AccentRedBrush"]
-                        }
-
-                        # Convert TextBlock to use Inlines for color
-                        $script:txtPingLog.Inlines.Add($run)
-
-                        # Keep only last 100 lines
-                        while ($script:txtPingLog.Inlines.Count -gt 100) {
-                            $script:txtPingLog.Inlines.Remove($script:txtPingLog.Inlines.FirstInline)
-                        }
-
-                        # Auto-scroll
-                        $script:svPingLog.ScrollToEnd()
-                    }
-                } catch {
-                    Write-OperationLog -Action "Continuous ping result" -Result "Warning" -Detail $_.Exception.Message
-                } finally {
-                    $ps.Dispose()
-                    $script:ContinuousPingProbeInFlight = $false
-                }
-                $resultTimer.Stop()
-            }
-        }.GetNewClosure())
-        $resultTimer.Start()
-    }.GetNewClosure())
-    $pingTimer.Start()
-
-    # Store reference so we can stop
-    $script:ContinuousPingTimer = $pingTimer
+    # Tag holds this run's state, so a reply that arrives after Stop or a restart is dropped.
+    $script:ContinuousPingTimer = New-Object System.Windows.Threading.DispatcherTimer
+    $script:ContinuousPingTimer.Interval = [TimeSpan]::FromSeconds(2)
+    $script:ContinuousPingTimer.Tag = @{ Target = $target; Count = 0; Busy = $false }
+    $script:ContinuousPingTimer.Add_Tick({ Invoke-ContinuousPingProbe })
+    $script:ContinuousPingTimer.Start()
 }
 
 # ============================================================================
 # SPEED TEST FUNCTION
 # ============================================================================
+function Complete-SpeedTest {
+    param($Result, [string]$ErrorMessage, [hashtable]$State)
+
+    $script:SpeedTestRunning = $false
+    $script:btnSpeedTest.IsEnabled = $true
+    $script:btnSpeedTest.Content = Get-UiString -Key "button.speedTest.idle" -DefaultValue "Speed Test"
+
+    $info = @($Result)[0]
+    if (-not $ErrorMessage -and $info.Success) {
+        $script:txtSpeedDown.Text = $info.SpeedMbps.ToString()
+        $script:txtSpeedSize.Text = $info.SizeMB.ToString()
+        $script:txtSpeedTime.Text = $info.Seconds.ToString()
+        Write-OperationLog -Action "SpeedTest" -Result "Success" -Detail "Endpoint=$($info.Endpoint); Mbps=$($info.SpeedMbps); SizeMB=$($info.SizeMB); Seconds=$($info.Seconds)"
+        Update-Status ("Speed test complete: " + $info.SpeedMbps.ToString() + " Mbps") -Type Success
+        return
+    }
+
+    $script:txtSpeedDown.Text = "ERR"
+    $script:txtSpeedSize.Text = "--"
+    $script:txtSpeedTime.Text = "--"
+    $reason = if ($ErrorMessage) { $ErrorMessage } else { "Endpoint=$($info.Endpoint); $($info.Error)" }
+    Write-OperationLog -Action "SpeedTest" -Result "Error" -Detail $reason
+    Update-Status "Speed test failed" -Type Error
+}
+
 function Invoke-SpeedTest {
     if ($script:SpeedTestRunning) { return }
     if (-not $script:ExternalSpeedTestEnabled) {
@@ -7095,7 +7093,7 @@ function Invoke-SpeedTest {
     $script:txtSpeedTime.Text = "..."
 
     $ps = [PowerShell]::Create()
-    $ps.AddScript({
+    $null = $ps.AddScript({
         param(
             [string]$Url,
             [string]$AppVersion
@@ -7134,49 +7132,26 @@ function Invoke-SpeedTest {
         }
     }).AddArgument($endpoint.Url).AddArgument($script:AppVersion)
 
-    $handle = $ps.BeginInvoke()
-
-    $timer = New-Object System.Windows.Threading.DispatcherTimer
-    $timer.Interval = [TimeSpan]::FromMilliseconds(500)
-    $timer.Add_Tick({
-        if ($handle.IsCompleted) {
-            try {
-                $data = $ps.EndInvoke($handle)
-                if ($data -and $data.Count -gt 0) {
-                    $info = $data[0]
-                    if ($info.Success) {
-                        $script:txtSpeedDown.Text = $info.SpeedMbps.ToString()
-                        $script:txtSpeedSize.Text = $info.SizeMB.ToString()
-                        $script:txtSpeedTime.Text = $info.Seconds.ToString()
-                        Write-OperationLog -Action "SpeedTest" -Result "Success" -Detail "Endpoint=$($info.Endpoint); Mbps=$($info.SpeedMbps); SizeMB=$($info.SizeMB); Seconds=$($info.Seconds)"
-                        Update-Status ("Speed test complete: " + $info.SpeedMbps.ToString() + " Mbps") -Type Success
-                    } else {
-                        $script:txtSpeedDown.Text = "ERR"
-                        $script:txtSpeedSize.Text = "--"
-                        $script:txtSpeedTime.Text = "--"
-                        Write-OperationLog -Action "SpeedTest" -Result "Error" -Detail "Endpoint=$($info.Endpoint); $($info.Error)"
-                        Update-Status "Speed test failed" -Type Error
-                    }
-                }
-            } catch {
-                $script:txtSpeedDown.Text = "ERR"
-                Write-OperationLog -Action "SpeedTest" -Result "Error" -Detail $_.Exception.Message
-                Update-Status "Speed test error" -Type Error
-            } finally {
-                $ps.Dispose()
-            }
-            $script:SpeedTestRunning = $false
-            $script:btnSpeedTest.IsEnabled = $true
-            $script:btnSpeedTest.Content = Get-UiString -Key "button.speedTest.idle" -DefaultValue "Speed Test"
-            $timer.Stop()
-        }
-    }.GetNewClosure())
-    $timer.Start()
+    Start-BackgroundWork -PowerShell $ps -OnCompleted 'Complete-SpeedTest' -IntervalMilliseconds 500
 }
 
 # ============================================================================
 # DNS LOOKUP FUNCTION
 # ============================================================================
+function Complete-DnsLookup {
+    param($Result, [string]$ErrorMessage, [hashtable]$State)
+
+    $script:btnDnsLookup.IsEnabled = $true
+    if ($ErrorMessage) {
+        $script:txtDnsLookupOutput.Text = "DNS lookup failed: $ErrorMessage"
+        Update-Status "DNS lookup failed" -Type Error
+        return
+    }
+
+    $script:txtDnsLookupOutput.Text = [string]@($Result)[0]
+    Update-Status "DNS lookup complete"
+}
+
 function Invoke-DnsLookup {
     $domain = $script:txtDnsLookupDomain.Text.Trim()
     if ([string]::IsNullOrWhiteSpace($domain)) {
@@ -7193,7 +7168,7 @@ function Invoke-DnsLookup {
     Update-Status "DNS lookup for $domain..."
 
     $ps = [PowerShell]::Create()
-    $ps.AddScript({
+    $null = $ps.AddScript({
         param($d)
         $sb = New-Object System.Text.StringBuilder
 
@@ -7241,28 +7216,7 @@ function Invoke-DnsLookup {
         return $sb.ToString()
     }).AddArgument($domain)
 
-    $handle = $ps.BeginInvoke()
-
-    $timer = New-Object System.Windows.Threading.DispatcherTimer
-    $timer.Interval = [TimeSpan]::FromMilliseconds(300)
-    $timer.Add_Tick({
-        if ($handle.IsCompleted) {
-            try {
-                $result = $ps.EndInvoke($handle)
-                if ($result -and $result.Count -gt 0) {
-                    $script:txtDnsLookupOutput.Text = $result[0]
-                }
-            } catch {
-                $script:txtDnsLookupOutput.Text = "DNS lookup failed: $($_.Exception.Message)"
-            } finally {
-                $ps.Dispose()
-            }
-            $script:btnDnsLookup.IsEnabled = $true
-            Update-Status "DNS lookup complete"
-            $timer.Stop()
-        }
-    }.GetNewClosure())
-    $timer.Start()
+    Start-BackgroundWork -PowerShell $ps -OnCompleted 'Complete-DnsLookup' -IntervalMilliseconds 300
 }
 
 # ============================================================================
@@ -7422,6 +7376,24 @@ function Format-DnsBenchmarkReport {
     return ($lines -join "`n")
 }
 
+function Complete-DnsBenchmark {
+    param($Result, [string]$ErrorMessage, [hashtable]$State)
+
+    $script:btnDnsBenchmark.IsEnabled = $true
+    if ($ErrorMessage) {
+        $script:txtDnsBenchmarkOutput.Text = "Benchmark failed: $ErrorMessage"
+        Update-Status "DNS benchmark failed" -Type Error
+        return
+    }
+
+    $formatted = @($Result | ForEach-Object {
+        Format-DnsBenchmarkResult -Server $_.Server -Queries $_.Queries -Successes $_.Successes -Failures $_.Failures -MinMs $_.MinMs -AvgMs $_.AvgMs -MaxMs $_.MaxMs
+    })
+    $script:txtDnsBenchmarkOutput.Text = Format-DnsBenchmarkReport -Results $formatted
+    Write-OperationLog -Action "DNS benchmark" -Result "Info" -Detail "$($formatted.Count) resolvers tested"
+    Update-Status "DNS benchmark complete" -Type Success
+}
+
 function Invoke-DnsBenchmark {
     if (-not $script:PublicIpLookupEnabled) {
         $script:txtDnsBenchmarkOutput.Text = "DNS benchmark is unavailable when endpoint policy is disabled."
@@ -7518,33 +7490,9 @@ function Invoke-DnsBenchmark {
         return $results
     }
 
-    $job = Start-Job -ScriptBlock $benchScript -ArgumentList @(,$servers), 5
-
-    $timer = New-Object System.Windows.Threading.DispatcherTimer
-    $timer.Interval = [TimeSpan]::FromMilliseconds(500)
-    $timer.Add_Tick({
-        if ($job.State -notin @("Completed", "Failed", "Stopped")) { return }
-        $timer.Stop()
-
-        try {
-            $rawResults = @(Receive-Job $job -ErrorAction Stop)
-            $formatted = @()
-            foreach ($r in $rawResults) {
-                $formatted += Format-DnsBenchmarkResult -Server $r.Server -Queries $r.Queries -Successes $r.Successes -Failures $r.Failures -MinMs $r.MinMs -AvgMs $r.AvgMs -MaxMs $r.MaxMs
-            }
-            $report = Format-DnsBenchmarkReport -Results $formatted
-            $script:txtDnsBenchmarkOutput.Text = $report
-            Write-OperationLog -Action "DNS benchmark" -Result "Info" -Detail "$($formatted.Count) resolvers tested"
-            Update-Status "DNS benchmark complete" -Type Success
-        } catch {
-            $script:txtDnsBenchmarkOutput.Text = "Benchmark failed: $($_.Exception.Message)"
-            Update-Status "DNS benchmark failed" -Type Error
-        } finally {
-            Remove-Job $job -Force -ErrorAction SilentlyContinue
-            $script:btnDnsBenchmark.IsEnabled = $true
-        }
-    }.GetNewClosure())
-    $timer.Start()
+    $ps = [PowerShell]::Create()
+    [void]$ps.AddScript($benchScript).AddArgument($servers).AddArgument(5)
+    Start-BackgroundWork -PowerShell $ps -OnCompleted 'Complete-DnsBenchmark' -IntervalMilliseconds 500
 }
 
 # ============================================================================
@@ -7637,6 +7585,37 @@ function Format-ReleaseCheckReport {
     return ($lines -join "`n")
 }
 
+function Complete-ReleaseCheck {
+    param($Result, [string]$ErrorMessage, [hashtable]$State)
+
+    $script:btnCheckRelease.IsEnabled = $true
+
+    $release = @($Result)[0]
+    if ($ErrorMessage -or -not $release -or -not $release.Success) {
+        $reason = if ($ErrorMessage) { $ErrorMessage } elseif ($release -and $release.Error) { $release.Error } else { "No response from GitHub API." }
+        $script:txtReleaseCheckOutput.Text = "Release check failed: $reason"
+        Write-OperationLog -Action "ReleaseCheck" -Result "Error" -Detail $reason
+        Update-Status "Release check failed" -Type Error
+        return
+    }
+
+    $releaseData = [pscustomobject]@{
+        TagName = $release.TagName
+        PublishedAt = $release.PublishedAt
+        HtmlUrl = $release.HtmlUrl
+    }
+    $versionComparison = Compare-VersionStrings -Current $script:AppVersion -Latest $release.TagName
+    $assets = Select-ReleaseAssets -Assets $release.Assets
+    $script:txtReleaseCheckOutput.Text = Format-ReleaseCheckReport -CurrentVersion $script:AppVersion -ReleaseData $releaseData -VersionComparison $versionComparison -Assets $assets
+    Write-OperationLog -Action "ReleaseCheck" -Result "Info" -Detail "$($versionComparison.Result): current=$script:AppVersion latest=$($release.TagName)"
+
+    if ($versionComparison.Result -eq "UpdateAvailable") {
+        Update-Status "Update available: $($release.TagName)" -Type Warning
+    } else {
+        Update-Status "Release check complete: $($versionComparison.Message)" -Type Success
+    }
+}
+
 function Invoke-CheckRelease {
     $script:txtReleaseCheckVersion.Text = "Current version: $script:AppVersion"
 
@@ -7650,10 +7629,8 @@ function Invoke-CheckRelease {
     $script:txtReleaseCheckOutput.Text = "Checking latest release..."
     Update-Status "Checking latest GitHub release..."
 
-    $currentVersion = $script:AppVersion
-
     $ps = [PowerShell]::Create()
-    [void]$ps.AddScript({
+    $null = $ps.AddScript({
         param($AppVersion)
         try {
             [System.Net.ServicePointManager]::SecurityProtocol = [System.Net.SecurityProtocolType]::Tls12
@@ -7685,53 +7662,9 @@ function Invoke-CheckRelease {
                 Error = $_.Exception.Message
             }
         }
-    }).AddArgument($currentVersion)
+    }).AddArgument($script:AppVersion)
 
-    $handle = $ps.BeginInvoke()
-
-    $timer = New-Object System.Windows.Threading.DispatcherTimer
-    $timer.Interval = [TimeSpan]::FromMilliseconds(250)
-    $timer.Add_Tick({
-        if (-not $handle.IsCompleted) { return }
-        $timer.Stop()
-
-        try {
-            $result = $ps.EndInvoke($handle)
-
-            if (-not $result -or -not $result.Success) {
-                $errorMsg = if ($result -and $result.Error) { $result.Error } else { "No response from GitHub API." }
-                $script:txtReleaseCheckOutput.Text = "Release check failed: $errorMsg"
-                Write-OperationLog -Action "ReleaseCheck" -Result "Error" -Detail $errorMsg
-                Update-Status "Release check failed" -Type Error
-                return
-            }
-
-            $releaseData = [pscustomobject]@{
-                TagName = $result.TagName
-                PublishedAt = $result.PublishedAt
-                HtmlUrl = $result.HtmlUrl
-            }
-            $versionComparison = Compare-VersionStrings -Current $currentVersion -Latest $result.TagName
-            $assets = Select-ReleaseAssets -Assets $result.Assets
-            $report = Format-ReleaseCheckReport -CurrentVersion $currentVersion -ReleaseData $releaseData -VersionComparison $versionComparison -Assets $assets
-
-            $script:txtReleaseCheckOutput.Text = $report
-            Write-OperationLog -Action "ReleaseCheck" -Result "Info" -Detail "$($versionComparison.Result): current=$currentVersion latest=$($result.TagName)"
-
-            if ($versionComparison.Result -eq "UpdateAvailable") {
-                Update-Status "Update available: $($result.TagName)" -Type Warning
-            } else {
-                Update-Status "Release check complete: $($versionComparison.Message)" -Type Success
-            }
-        } catch {
-            $script:txtReleaseCheckOutput.Text = "Release check error: $($_.Exception.Message)"
-            Update-Status "Release check failed" -Type Error
-        } finally {
-            $ps.Dispose()
-            $script:btnCheckRelease.IsEnabled = $true
-        }
-    }.GetNewClosure())
-    $timer.Start()
+    Start-BackgroundWork -PowerShell $ps -OnCompleted 'Complete-ReleaseCheck'
 }
 
 # ============================================================================
@@ -11252,6 +11185,13 @@ function Save-DiscordWebhookSettings {
     Update-Status "Discord webhook settings saved" -Type Success
 }
 
+function Complete-DiscordWebhookPost {
+    param($Result, [string]$ErrorMessage, [hashtable]$State)
+
+    $info = if ($ErrorMessage) { [pscustomobject]@{ Success = $false; Error = $ErrorMessage } } else { @($Result)[0] }
+    Complete-DiscordWebhookResult -Result $info -RedactedUrl $State.RedactedUrl
+}
+
 function Send-DiscordProfileWebhook {
     param(
         [pscustomobject]$ProfileData,
@@ -11296,27 +11236,9 @@ $postFunction
 
 Invoke-DiscordWebhookPost -WebhookUrl `$WebhookUrl -PayloadJson `$PayloadJson -AppVersion `$AppVersion
 "@
-        $ps.AddScript($asyncScript).AddArgument($url).AddArgument($payloadJson).AddArgument($script:AppVersion)
+        [void]$ps.AddScript($asyncScript).AddArgument($url).AddArgument($payloadJson).AddArgument($script:AppVersion)
 
-        $handle = $ps.BeginInvoke()
-        $timer = New-Object System.Windows.Threading.DispatcherTimer
-        $timer.Interval = [TimeSpan]::FromMilliseconds(500)
-        $timer.Add_Tick({
-            if ($handle.IsCompleted) {
-                try {
-                    $result = $ps.EndInvoke($handle)
-                    $info = if ($result -and $result.Count -gt 0) { $result[0] } else { $null }
-                    Complete-DiscordWebhookResult -Result $info -RedactedUrl $redactedUrl
-                } catch {
-                    Set-DiscordWebhookStatus -Message "Discord webhook failed: $($_.Exception.Message)"
-                    Write-OperationLog -Action "Discord profile webhook" -Result "Failed" -Detail "Endpoint=$redactedUrl; $($_.Exception.Message)"
-                } finally {
-                    $ps.Dispose()
-                    $timer.Stop()
-                }
-            }
-        }.GetNewClosure())
-        $timer.Start()
+        Start-BackgroundWork -PowerShell $ps -OnCompleted 'Complete-DiscordWebhookPost' -State @{ RedactedUrl = $redactedUrl } -IntervalMilliseconds 500
     } catch {
         Set-DiscordWebhookStatus -Message "Discord webhook failed to start: $($_.Exception.Message)"
         Write-OperationLog -Action "Discord profile webhook" -Result "Failed" -Detail "Endpoint=$redactedUrl; $($_.Exception.Message)"
@@ -12345,39 +12267,35 @@ function Invoke-RefreshAutoApplyInspector {
     }
 }
 
+function Invoke-PendingNetworkChange {
+    $pending = @(Get-Event | Where-Object { $_.SourceIdentifier -like "NetForge.Network*Changed" })
+    if ($pending.Count -eq 0) { return }
+    $pending | Remove-Event
+
+    $trigger = "NetworkAddressChanged"
+    $availability = @($pending | Where-Object { $_.SourceIdentifier -eq "NetForge.NetworkAvailabilityChanged" }) | Select-Object -Last 1
+    if ($availability) {
+        $trigger = "NetworkAvailabilityChanged:$($availability.SourceEventArgs.IsAvailable)"
+    }
+
+    Clear-CachedNetAdapterList
+    Invoke-AutoApplyProfile -Trigger $trigger
+    [void](Invoke-AppRoutingPolicyRepair -Trigger $trigger)
+}
+
 function Register-NetworkChangeAutoApply {
     if ($script:NetworkChangeSubscribed) { return }
 
     try {
-        $addressHandler = [System.Net.NetworkInformation.NetworkAddressChangedEventHandler]{
-            $window.Dispatcher.BeginInvoke([action]{
-                Clear-CachedNetAdapterList
-                Invoke-AutoApplyProfile -Trigger "NetworkAddressChanged"
-                [void](Invoke-AppRoutingPolicyRepair -Trigger "NetworkAddressChanged")
-            }) | Out-Null
-        }.GetNewClosure()
-
-        $availabilityHandler = [System.Net.NetworkInformation.NetworkAvailabilityChangedEventHandler]{
-            param($eventSource, $networkEvent)
-            [void]$eventSource
-            $availabilityTrigger = "NetworkAvailabilityChanged"
-            if ($networkEvent) {
-                $availabilityTrigger = "NetworkAvailabilityChanged:$($networkEvent.IsAvailable)"
-            }
-            $triggerText = $availabilityTrigger
-            $window.Dispatcher.BeginInvoke(([action]{
-                Clear-CachedNetAdapterList
-                Invoke-AutoApplyProfile -Trigger $triggerText
-                [void](Invoke-AppRoutingPolicyRepair -Trigger $triggerText)
-            }).GetNewClosure()) | Out-Null
-        }.GetNewClosure()
-
-        [System.Net.NetworkInformation.NetworkChange]::add_NetworkAddressChanged($addressHandler)
-        [System.Net.NetworkInformation.NetworkChange]::add_NetworkAvailabilityChanged($availabilityHandler)
-        $script:NetworkChangeHandlers = @{
-            Address = $addressHandler
-            Availability = $availabilityHandler
+        # Windows raises these on a thread-pool thread, where a script block handler has no runspace
+        # and the exception ends the process. Queue them instead and read the queue on the UI thread.
+        foreach ($eventName in "NetworkAddressChanged", "NetworkAvailabilityChanged") {
+            Register-ObjectEvent -InputObject ([System.Net.NetworkInformation.NetworkChange]) -EventName $eventName -SourceIdentifier "NetForge.$eventName" -ErrorAction Stop | Out-Null
         }
+        $script:NetworkChangeTimer = New-Object System.Windows.Threading.DispatcherTimer
+        $script:NetworkChangeTimer.Interval = [TimeSpan]::FromSeconds(1)
+        $script:NetworkChangeTimer.Add_Tick({ Invoke-PendingNetworkChange })
+        $script:NetworkChangeTimer.Start()
         $script:NetworkChangeSubscribed = $true
         Write-OperationLog -Action "Profile auto-apply events" -Result "Subscribed" -Detail "NetworkChange handlers registered"
     } catch {
@@ -12391,17 +12309,13 @@ function Unregister-NetworkChangeAutoApply {
     if (-not $script:NetworkChangeSubscribed) { return }
 
     try {
-        if ($script:NetworkChangeHandlers.Address) {
-            [System.Net.NetworkInformation.NetworkChange]::remove_NetworkAddressChanged($script:NetworkChangeHandlers.Address)
-        }
-        if ($script:NetworkChangeHandlers.Availability) {
-            [System.Net.NetworkInformation.NetworkChange]::remove_NetworkAvailabilityChanged($script:NetworkChangeHandlers.Availability)
-        }
+        $script:NetworkChangeTimer.Stop()
+        Get-EventSubscriber | Where-Object { $_.SourceIdentifier -like "NetForge.Network*Changed" } | Unregister-Event
         Write-OperationLog -Action "Profile auto-apply events" -Result "Unsubscribed" -Detail "NetworkChange handlers removed"
     } catch {
         Write-OperationLog -Action "Profile auto-apply events" -Result "UnsubscribeWarning" -Detail $_.Exception.Message
     } finally {
-        $script:NetworkChangeHandlers = @{}
+        $script:NetworkChangeTimer = $null
         $script:NetworkChangeSubscribed = $false
     }
 }
@@ -13500,33 +13414,27 @@ function Remove-SelectedAppRoutingPolicy {
     }
 }
 
-function Invoke-TrayDispatcherAction {
-    param([scriptblock]$Action)
+function Invoke-TrayCommand {
+    param(
+        [string]$Command,
+        [hashtable]$Arguments = @{}
+    )
 
-    if ($null -eq $Action) { return }
-
-    $runner = {
-        try {
-            & $Action
-        } catch {
-            $message = $_.Exception.Message
-            Write-OperationLog -Action "System tray action" -Result "Failed" -Detail $message
-            Update-Status "System tray action failed: $message" -Type Error
-            Show-TrayBalloon -Title "NetForge action failed" -Message $message -Icon Error
-        }
-    }.GetNewClosure()
-
-    if ($window.Dispatcher.CheckAccess()) {
-        & $runner
-    } else {
-        [void]$window.Dispatcher.BeginInvoke([action]$runner)
+    try {
+        & $Command @Arguments
+    } catch {
+        $message = $_.Exception.Message
+        Write-OperationLog -Action "System tray action" -Result "Failed" -Detail $message
+        Update-Status "System tray action failed: $message" -Type Error
+        Show-TrayBalloon -Title "NetForge action failed" -Message $message -Icon Error
     }
 }
 
 function New-TrayMenuItem {
     param(
         [string]$Text,
-        [scriptblock]$Action = $null,
+        [string]$Command = "",
+        [hashtable]$Arguments = @{},
         [bool]$Enabled = $true
     )
 
@@ -13534,11 +13442,13 @@ function New-TrayMenuItem {
     $item.Text = $Text
     $item.Enabled = $Enabled
 
-    if ($Action) {
-        $menuAction = $Action.GetNewClosure()
+    if ($Command) {
+        $item.Tag = @{ Command = $Command; Arguments = $Arguments }
         $item.Add_Click({
-            Invoke-TrayDispatcherAction -Action $menuAction
-        }.GetNewClosure())
+            param($source, $eventInfo)
+            $clicked = $source.Tag
+            Invoke-TrayCommand -Command $clicked.Command -Arguments $clicked.Arguments
+        })
     }
 
     return $item
@@ -13570,6 +13480,10 @@ function Show-MainWindowFromTray {
     $window.Show()
     [void]$window.Activate()
     Update-Status "NetForge restored from system tray" -Type Info
+}
+
+function Close-MainWindow {
+    $window.Close()
 }
 
 function Set-MainWindowTrayHidden {
@@ -13664,8 +13578,8 @@ function Update-TrayMenu {
     $menu = New-Object System.Windows.Forms.ContextMenuStrip
     $menu.ShowImageMargin = $false
 
-    [void]$menu.Items.Add((New-TrayMenuItem -Text "Open NetForge" -Action { Show-MainWindowFromTray }))
-    [void]$menu.Items.Add((New-TrayMenuItem -Text "Hide Window" -Action { Set-MainWindowTrayHidden }))
+    [void]$menu.Items.Add((New-TrayMenuItem -Text "Open NetForge" -Command 'Show-MainWindowFromTray'))
+    [void]$menu.Items.Add((New-TrayMenuItem -Text "Hide Window" -Command 'Set-MainWindowTrayHidden'))
     [void]$menu.Items.Add((New-Object System.Windows.Forms.ToolStripSeparator))
 
     $dnsRoot = New-TrayMenuItem -Text "Quick DNS"
@@ -13683,9 +13597,7 @@ function Update-TrayMenu {
             }
 
             $presetName = [string]$entry.Key
-            $presetData = $entry.Value
-            $presetAction = { Invoke-TrayDnsPreset -PresetName $presetName -PresetData $presetData }.GetNewClosure()
-            [void]$categoryMenus[$category].DropDownItems.Add((New-TrayMenuItem -Text $presetName -Action $presetAction))
+            [void]$categoryMenus[$category].DropDownItems.Add((New-TrayMenuItem -Text $presetName -Command 'Invoke-TrayDnsPreset' -Arguments @{ PresetName = $presetName; PresetData = $entry.Value }))
         }
     }
     [void]$menu.Items.Add($dnsRoot)
@@ -13696,16 +13608,14 @@ function Update-TrayMenu {
         [void]$profileRoot.DropDownItems.Add((New-TrayMenuItem -Text "No saved profiles" -Enabled $false))
     } else {
         foreach ($profile in $profiles) {
-            $profileData = $profile
-            $profileAction = { Invoke-TrayProfile -ProfileData $profileData }.GetNewClosure()
-            [void]$profileRoot.DropDownItems.Add((New-TrayMenuItem -Text $profile.Name -Action $profileAction))
+            [void]$profileRoot.DropDownItems.Add((New-TrayMenuItem -Text $profile.Name -Command 'Invoke-TrayProfile' -Arguments @{ ProfileData = $profile }))
         }
     }
     [void]$menu.Items.Add($profileRoot)
 
     [void]$menu.Items.Add((New-Object System.Windows.Forms.ToolStripSeparator))
-    [void]$menu.Items.Add((New-TrayMenuItem -Text "Refresh Menu" -Action { Update-TrayMenu }))
-    [void]$menu.Items.Add((New-TrayMenuItem -Text "Exit NetForge" -Action { $window.Close() }))
+    [void]$menu.Items.Add((New-TrayMenuItem -Text "Refresh Menu" -Command 'Update-TrayMenu'))
+    [void]$menu.Items.Add((New-TrayMenuItem -Text "Exit NetForge" -Command 'Close-MainWindow'))
 
     $script:TrayContextMenu = $menu
     $script:TrayIcon.ContextMenuStrip = $menu
@@ -13733,7 +13643,7 @@ function Initialize-SystemTray {
     $script:TrayIcon.Text = "NetForge v$script:AppVersion"
     $script:TrayIcon.Visible = $true
     $script:TrayIcon.Add_DoubleClick({
-        Invoke-TrayDispatcherAction -Action { Show-MainWindowFromTray }
+        Invoke-TrayCommand -Command 'Show-MainWindowFromTray'
     })
 
     $window.Add_StateChanged({
@@ -13864,6 +13774,19 @@ function Invoke-NetworkReset {
     }
 }
 
+function Complete-Ping {
+    param($Result, [string]$ErrorMessage, [hashtable]$State)
+
+    if ($ErrorMessage) {
+        $script:txtDiagOutput.Text = "Ping failed: $ErrorMessage"
+        Update-Status "Ping failed" -Type Warning
+        return
+    }
+
+    $script:txtDiagOutput.Text = if (@($Result).Count -gt 0) { $Result | Out-String } else { "Ping returned no output." }
+    Update-Status "Ping complete"
+}
+
 function Invoke-Ping {
     $target = $script:txtPingTarget.Text.Trim()
     if ([string]::IsNullOrWhiteSpace($target)) {
@@ -13878,30 +13801,25 @@ function Invoke-Ping {
     Update-Status "Pinging $target..."
     $script:txtDiagOutput.Text = "Pinging $target...`n"
 
-    $job = Start-Job -ScriptBlock {
+    $ps = [PowerShell]::Create()
+    $null = $ps.AddScript({
         param($t)
         ping -n 4 $t 2>&1
-    } -ArgumentList $target
+    }).AddArgument($target)
+    Start-BackgroundWork -PowerShell $ps -OnCompleted 'Complete-Ping' -IntervalMilliseconds 500 -TimeoutSeconds 60
+}
 
-    $pingStartTime = Get-Date
-    $timer = New-Object System.Windows.Threading.DispatcherTimer
-    $timer.Interval = [TimeSpan]::FromMilliseconds(500)
-    $timer.Add_Tick({
-        if ($job.State -in @("Completed", "Failed", "Stopped")) {
-            $result = Receive-Job $job -ErrorAction SilentlyContinue
-            $script:txtDiagOutput.Text = if ($result) { $result | Out-String } else { "Ping returned no output." }
-            Update-Status "Ping complete"
-            $timer.Stop()
-            Remove-Job $job -Force -ErrorAction SilentlyContinue
-        } elseif (((Get-Date) - $pingStartTime).TotalSeconds -gt 60) {
-            Stop-Job $job -ErrorAction SilentlyContinue
-            Remove-Job $job -Force -ErrorAction SilentlyContinue
-            $script:txtDiagOutput.Text = "Ping timed out after 60 seconds."
-            Update-Status "Ping timed out" -Type Warning
-            $timer.Stop()
-        }
-    }.GetNewClosure())
-    $timer.Start()
+function Complete-Traceroute {
+    param($Result, [string]$ErrorMessage, [hashtable]$State)
+
+    if ($ErrorMessage) {
+        $script:txtDiagOutput.Text = "Traceroute failed: $ErrorMessage"
+        Update-Status "Traceroute failed" -Type Warning
+        return
+    }
+
+    $script:txtDiagOutput.Text = if (@($Result).Count -gt 0) { $Result | Out-String } else { "Traceroute returned no output." }
+    Update-Status "Traceroute complete"
 }
 
 function Invoke-Traceroute {
@@ -13918,30 +13836,12 @@ function Invoke-Traceroute {
     Update-Status "Running traceroute to $target..."
     $script:txtDiagOutput.Text = "Tracing route to $target...`n(This may take a moment)`n"
 
-    $job = Start-Job -ScriptBlock {
+    $ps = [PowerShell]::Create()
+    $null = $ps.AddScript({
         param($t)
         tracert -d -h 15 $t 2>&1
-    } -ArgumentList $target
-
-    $traceStartTime = Get-Date
-    $timer = New-Object System.Windows.Threading.DispatcherTimer
-    $timer.Interval = [TimeSpan]::FromMilliseconds(500)
-    $timer.Add_Tick({
-        if ($job.State -in @("Completed", "Failed", "Stopped")) {
-            $result = Receive-Job $job -ErrorAction SilentlyContinue
-            $script:txtDiagOutput.Text = if ($result) { $result | Out-String } else { "Traceroute returned no output." }
-            Update-Status "Traceroute complete"
-            $timer.Stop()
-            Remove-Job $job -Force -ErrorAction SilentlyContinue
-        } elseif (((Get-Date) - $traceStartTime).TotalSeconds -gt 120) {
-            Stop-Job $job -ErrorAction SilentlyContinue
-            Remove-Job $job -Force -ErrorAction SilentlyContinue
-            $script:txtDiagOutput.Text = "Traceroute timed out after 120 seconds."
-            Update-Status "Traceroute timed out" -Type Warning
-            $timer.Stop()
-        }
-    }.GetNewClosure())
-    $timer.Start()
+    }).AddArgument($target)
+    Start-BackgroundWork -PowerShell $ps -OnCompleted 'Complete-Traceroute' -IntervalMilliseconds 500 -TimeoutSeconds 120
 }
 
 function New-MtrHopRecord {
@@ -14053,6 +13953,24 @@ function Format-MtrHistoryRows {
     return $sb.ToString()
 }
 
+function Complete-MtrProbeCycle {
+    param($Result, [string]$ErrorMessage, [hashtable]$State)
+
+    # Stopped or restarted while this cycle ran.
+    if (-not [object]::ReferenceEquals($script:MtrPowerShell, $State.PowerShell)) { return }
+
+    $script:MtrPowerShell = $null
+    $script:MtrProbeRunning = $false
+    if ($ErrorMessage) {
+        Write-OperationLog -Action "MTR trace" -Result "Warning" -Detail $ErrorMessage
+        $script:txtDiagOutput.Text = "MTR trace failed: $ErrorMessage"
+        return
+    }
+
+    $script:MtrHistory = Update-MtrHopHistory -History $script:MtrHistory -ProbeResults $Result
+    $script:txtDiagOutput.Text = Format-MtrHistoryRows -History $script:MtrHistory -Target $State.Target -Cycle $State.Cycle
+}
+
 function Invoke-MtrProbeCycle {
     if (-not $script:MtrRunning -or $script:MtrProbeRunning) { return }
 
@@ -14061,7 +13979,6 @@ function Invoke-MtrProbeCycle {
 
     $script:MtrProbeRunning = $true
     $script:MtrCycle++
-    $cycle = $script:MtrCycle
 
     $ps = [PowerShell]::Create()
     $script:MtrPowerShell = $ps
@@ -14111,27 +14028,7 @@ function Invoke-MtrProbeCycle {
         return $results
     }).AddArgument($target).AddArgument(15).AddArgument(1000) | Out-Null
 
-    $handle = $ps.BeginInvoke()
-    $resultTimer = New-Object System.Windows.Threading.DispatcherTimer
-    $resultTimer.Interval = [TimeSpan]::FromMilliseconds(250)
-    $resultTimer.Add_Tick({
-        if ($handle.IsCompleted) {
-            try {
-                $results = @($ps.EndInvoke($handle))
-                $script:MtrHistory = Update-MtrHopHistory -History $script:MtrHistory -ProbeResults $results
-                $script:txtDiagOutput.Text = Format-MtrHistoryRows -History $script:MtrHistory -Target $target -Cycle $cycle
-            } catch {
-                Write-OperationLog -Action "MTR trace" -Result "Warning" -Detail $_.Exception.Message
-                $script:txtDiagOutput.Text = "MTR trace failed: $($_.Exception.Message)"
-            } finally {
-                $script:MtrProbeRunning = $false
-                if ($script:MtrPowerShell -eq $ps) { $script:MtrPowerShell = $null }
-                $ps.Dispose()
-                $resultTimer.Stop()
-            }
-        }
-    }.GetNewClosure())
-    $resultTimer.Start()
+    Start-BackgroundWork -PowerShell $ps -OnCompleted 'Complete-MtrProbeCycle' -State @{ Target = $target; Cycle = $script:MtrCycle }
 }
 
 function Stop-MtrTrace {
@@ -14144,12 +14041,8 @@ function Stop-MtrTrace {
         $script:MtrTimer = $null
     }
     if ($script:MtrPowerShell) {
-        try {
-            $script:MtrPowerShell.Stop()
-            $script:MtrPowerShell.Dispose()
-        } catch {
-            Write-OperationLog -Action "MTR trace stop" -Result "Warning" -Detail $_.Exception.Message
-        }
+        # Complete-BackgroundWork disposes it once the current ping returns.
+        [void]$script:MtrPowerShell.BeginStop($null, $null)
         $script:MtrPowerShell = $null
     }
 
@@ -14413,6 +14306,27 @@ function Format-ReachabilityProbeReport {
     return $sb.ToString()
 }
 
+function Complete-ReachabilityWizard {
+    param($Result, [string]$ErrorMessage, [hashtable]$State)
+
+    $script:ReachabilityWizardPowerShell = $null
+    $script:ReachabilityWizardRunning = $false
+    $script:btnReachabilityWizard.IsEnabled = $true
+    $script:btnReachabilityWizard.Content = Get-UiString -Key "button.reachabilityWizard.idle" -DefaultValue "Why Can't I Reach X?"
+
+    if ($ErrorMessage) {
+        $script:txtDiagOutput.Text = "Reachability wizard failed: $ErrorMessage"
+        Write-OperationLog -Action "Reachability wizard" -Result "Failed" -Detail $ErrorMessage
+        Update-Status "Reachability wizard failed: $ErrorMessage" -Type Error
+        return
+    }
+
+    $probe = @($Result)[0]
+    $script:txtDiagOutput.Text = Format-ReachabilityProbeReport -Result $probe
+    Write-OperationLog -Action "Reachability wizard" -Result "Succeeded" -Detail "Target=$($probe.DisplayTarget); DNS=$($probe.DnsStatus); Gateway=$($probe.GatewayStatus); Route=$($probe.RouteStatus); Port=$($probe.PortStatus); MTU=$($probe.MtuStatus)"
+    Update-Status "Reachability wizard complete" -Type Success
+}
+
 function Invoke-ReachabilityWizard {
     if ($script:ReachabilityWizardRunning) { return }
 
@@ -14616,32 +14530,29 @@ function Invoke-ReachabilityWizard {
         }
     }).AddArgument($targetInfo) | Out-Null
 
-    $handle = $ps.BeginInvoke()
-    $timer = New-Object System.Windows.Threading.DispatcherTimer
-    $timer.Interval = [TimeSpan]::FromMilliseconds(250)
-    $timer.Add_Tick({
-        if ($handle.IsCompleted) {
-            try {
-                $data = @($ps.EndInvoke($handle))
-                $result = $data[0]
-                $script:txtDiagOutput.Text = Format-ReachabilityProbeReport -Result $result
-                Update-Status "Reachability wizard complete" -Type Success
-                Write-OperationLog -Action "Reachability wizard" -Result "Succeeded" -Detail "Target=$($result.DisplayTarget); DNS=$($result.DnsStatus); Gateway=$($result.GatewayStatus); Route=$($result.RouteStatus); Port=$($result.PortStatus); MTU=$($result.MtuStatus)"
-            } catch {
-                Update-Status "Reachability wizard failed: $($_.Exception.Message)" -Type Error
-                $script:txtDiagOutput.Text = "Reachability wizard failed: $($_.Exception.Message)"
-                Write-OperationLog -Action "Reachability wizard" -Result "Failed" -Detail $_.Exception.Message
-            } finally {
-                $script:ReachabilityWizardRunning = $false
-                $script:btnReachabilityWizard.IsEnabled = $true
-                $script:btnReachabilityWizard.Content = Get-UiString -Key "button.reachabilityWizard.idle" -DefaultValue "Why Can't I Reach X?"
-                if ($script:ReachabilityWizardPowerShell -eq $ps) { $script:ReachabilityWizardPowerShell = $null }
-                $ps.Dispose()
-                $timer.Stop()
-            }
-        }
-    }.GetNewClosure())
-    $timer.Start()
+    Start-BackgroundWork -PowerShell $ps -OnCompleted 'Complete-ReachabilityWizard'
+}
+
+function Complete-PortScan {
+    param($Result, [string]$ErrorMessage, [hashtable]$State)
+
+    $script:PortScanPowerShell = $null
+    $script:PortScanRunning = $false
+    $script:btnPortScan.IsEnabled = $true
+    $script:btnPortScan.Content = Get-UiString -Key "button.portScan.idle" -DefaultValue "Port Scan"
+
+    if ($ErrorMessage) {
+        $script:txtDiagOutput.Text = "Port scan failed: $ErrorMessage"
+        Write-OperationLog -Action "Port scan" -Result "Failed" -Detail $ErrorMessage
+        Update-Status "Port scan failed: $ErrorMessage" -Type Error
+        return
+    }
+
+    $scan = @($Result)[0]
+    $open = @($scan.Results)
+    $script:txtDiagOutput.Text = Format-PortScanRows -Results $open -Target $State.Target -TargetCount $State.TargetCount -Ports $State.Ports -ElapsedMs $scan.ElapsedMs
+    Write-OperationLog -Action "Port scan" -Result "Succeeded" -Detail "Target=$($State.Target); Open=$($open.Count); DurationMs=$($scan.ElapsedMs)"
+    Update-Status "Port scan complete"
 }
 
 function Invoke-PortScan {
@@ -14740,32 +14651,7 @@ function Invoke-PortScan {
         }
     }).AddArgument($targets).AddArgument($ports).AddArgument(700) | Out-Null
 
-    $handle = $ps.BeginInvoke()
-    $timer = New-Object System.Windows.Threading.DispatcherTimer
-    $timer.Interval = [TimeSpan]::FromMilliseconds(250)
-    $timer.Add_Tick({
-        if ($handle.IsCompleted) {
-            try {
-                $data = @($ps.EndInvoke($handle))
-                $scanResult = $data[0]
-                $script:txtDiagOutput.Text = Format-PortScanRows -Results @($scanResult.Results) -Target $target -TargetCount $targets.Count -Ports $ports -ElapsedMs $scanResult.ElapsedMs
-                Update-Status "Port scan complete"
-                Write-OperationLog -Action "Port scan" -Result "Succeeded" -Detail "Target=$target; Open=$(@($scanResult.Results).Count); DurationMs=$($scanResult.ElapsedMs)"
-            } catch {
-                Update-Status "Port scan failed: $($_.Exception.Message)" -Type Error
-                $script:txtDiagOutput.Text = "Port scan failed: $($_.Exception.Message)"
-                Write-OperationLog -Action "Port scan" -Result "Failed" -Detail $_.Exception.Message
-            } finally {
-                $script:PortScanRunning = $false
-                $script:btnPortScan.IsEnabled = $true
-                $script:btnPortScan.Content = Get-UiString -Key "button.portScan.idle" -DefaultValue "Port Scan"
-                if ($script:PortScanPowerShell -eq $ps) { $script:PortScanPowerShell = $null }
-                $ps.Dispose()
-                $timer.Stop()
-            }
-        }
-    }.GetNewClosure())
-    $timer.Start()
+    Start-BackgroundWork -PowerShell $ps -OnCompleted 'Complete-PortScan' -State @{ Target = $target; TargetCount = $targets.Count; Ports = $ports }
 }
 
 function Get-AdapterStaticRouteRows {
@@ -15329,6 +15215,23 @@ function Invoke-Nslookup {
     }
 }
 
+function Complete-RdapLookup {
+    param($Result, [string]$ErrorMessage, [hashtable]$State)
+
+    $lookup = @($Result)[0]
+    if ($ErrorMessage -or -not $lookup -or -not $lookup.Success) {
+        $reason = if ($ErrorMessage) { $ErrorMessage } elseif ($lookup -and $lookup.Error) { $lookup.Error } else { "No response." }
+        $script:txtDiagOutput.Text = "RDAP lookup failed: $reason"
+        Write-OperationLog -Action "RdapLookup" -Result "Error" -Detail $reason
+        Update-Status "RDAP lookup failed" -Type Error
+        return
+    }
+
+    $script:txtDiagOutput.Text = Format-RdapLookupReport -QueryAddress $State.Address -RdapResponse $lookup.Data
+    Write-OperationLog -Action "RdapLookup" -Result "Info" -Detail "address=$($State.Address)"
+    Update-Status "RDAP lookup complete" -Type Success
+}
+
 function Invoke-RdapLookup {
     $target = $script:txtPingTarget.Text.Trim()
     if ([string]::IsNullOrWhiteSpace($target)) {
@@ -15364,7 +15267,7 @@ function Invoke-RdapLookup {
     Update-Status "RDAP lookup for $lookupAddress..."
 
     $ps = [PowerShell]::Create()
-    [void]$ps.AddScript({
+    $null = $ps.AddScript({
         param($Address, $AppVersion)
         try {
             [System.Net.ServicePointManager]::SecurityProtocol = [System.Net.SecurityProtocolType]::Tls12
@@ -15426,37 +15329,7 @@ function Invoke-RdapLookup {
         }
     }).AddArgument($lookupAddress).AddArgument($script:AppVersion)
 
-    $handle = $ps.BeginInvoke()
-
-    $timer = New-Object System.Windows.Threading.DispatcherTimer
-    $timer.Interval = [TimeSpan]::FromMilliseconds(250)
-    $timer.Add_Tick({
-        if (-not $handle.IsCompleted) { return }
-        $timer.Stop()
-
-        try {
-            $result = $ps.EndInvoke($handle)
-
-            if (-not $result -or -not $result.Success) {
-                $errorMsg = if ($result -and $result.Error) { $result.Error } else { "No response." }
-                $script:txtDiagOutput.Text = "RDAP lookup failed: $errorMsg"
-                Write-OperationLog -Action "RdapLookup" -Result "Error" -Detail $errorMsg
-                Update-Status "RDAP lookup failed" -Type Error
-                return
-            }
-
-            $report = Format-RdapLookupReport -QueryAddress $lookupAddress -RdapResponse $result.Data
-            $script:txtDiagOutput.Text = $report
-            Write-OperationLog -Action "RdapLookup" -Result "Info" -Detail "address=$lookupAddress"
-            Update-Status "RDAP lookup complete" -Type Success
-        } catch {
-            $script:txtDiagOutput.Text = "RDAP lookup error: $($_.Exception.Message)"
-            Update-Status "RDAP lookup failed" -Type Error
-        } finally {
-            $ps.Dispose()
-        }
-    }.GetNewClosure())
-    $timer.Start()
+    Start-BackgroundWork -PowerShell $ps -OnCompleted 'Complete-RdapLookup' -State @{ Address = $lookupAddress }
 }
 
 # ============================================================================
@@ -16233,9 +16106,6 @@ $window.Add_Closing({
     if ($script:ContinuousPingTimer) {
         $script:ContinuousPingTimer.Stop()
     }
-    if ($script:ContinuousPingPS) {
-        try { $script:ContinuousPingPS.Stop(); $script:ContinuousPingPS.Dispose() } catch { }
-    }
     if ($script:MtrRunning) {
         Stop-MtrTrace
     }
@@ -16274,9 +16144,6 @@ $window.Add_Closing({
     if ($script:ScheduleProfileTimer) {
         $script:ScheduleProfileTimer.Stop()
     }
-    if ($script:ConnectionStatusResultTimer) {
-        $script:ConnectionStatusResultTimer.Stop()
-    }
     if ($script:ConnectionStatusPowerShell) {
         try {
             $script:ConnectionStatusPowerShell.Stop()
@@ -16284,9 +16151,6 @@ $window.Add_Closing({
         } catch {
             Write-OperationLog -Action "Connection status stop" -Result "Warning" -Detail $_.Exception.Message
         }
-    }
-    if ($script:MacRestartResultTimer) {
-        $script:MacRestartResultTimer.Stop()
     }
     if ($script:MacRestartPowerShell) {
         try {

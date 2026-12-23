@@ -1,0 +1,93 @@
+# Runs the real NetForge.ps1 in a child Windows PowerShell with its window never shown.
+# The copy differs from the shipped script in three places: the elevation block is gone,
+# Stubs.ps1 loads after the functions, and a driver script runs where ShowDialog was.
+
+function New-AppUnderTest {
+    param(
+        [Parameter(Mandatory = $true)][string]$RepoRoot,
+        [Parameter(Mandatory = $true)][string]$WorkPath,
+        [Parameter(Mandatory = $true)][string]$DriverPath,
+        [string]$SourcePath = (Join-Path $RepoRoot 'NetForge.ps1')
+    )
+
+    $source = [System.IO.File]::ReadAllText($SourcePath)
+    $ast = [scriptblock]::Create($source).Ast
+
+    $elevation = $ast.EndBlock.Statements | Where-Object {
+        $_ -is [System.Management.Automation.Language.IfStatementAst] -and $_.Clauses[0].Item1.Extent.Text -eq '-not $isAdmin'
+    }
+    $eventStart = $ast.EndBlock.Statements | Where-Object { $_.Extent.Text.StartsWith('$cmbUiTheme.Add_SelectionChanged') }
+    $showDialog = $ast.EndBlock.Statements | Where-Object { $_.Extent.Text -eq '$window.ShowDialog() | Out-Null' }
+    foreach ($found in @($elevation), @($eventStart), @($showDialog)) {
+        if ($found.Count -ne 1) { throw "NetForge.ps1 no longer has the shape the runtime harness expects." }
+    }
+
+    $stubPath = Join-Path $PSScriptRoot 'Stubs.ps1'
+    $builder = New-Object System.Text.StringBuilder
+    [void]$builder.Append($source.Substring(0, $elevation.Extent.StartOffset))
+    [void]$builder.Append($source.Substring($elevation.Extent.EndOffset, $eventStart.Extent.StartOffset - $elevation.Extent.EndOffset))
+    [void]$builder.Append(". '$($stubPath.Replace("'", "''"))'`n")
+    [void]$builder.Append($source.Substring($eventStart.Extent.StartOffset, $showDialog.Extent.StartOffset - $eventStart.Extent.StartOffset))
+    [void]$builder.Append(". '$($DriverPath.Replace("'", "''"))'`n")
+
+    New-Item -Path $WorkPath -ItemType Directory -Force | Out-Null
+    $appPath = Join-Path $WorkPath 'NetForge.ps1'
+    [System.IO.File]::WriteAllText($appPath, $builder.ToString(), (New-Object System.Text.UTF8Encoding($false)))
+
+    # netsh accepts interface names that don't exist, so anything but a read stops here. A file on
+    # PATH also covers the app's background runspaces, which a stub function wouldn't.
+    $binPath = Join-Path $WorkPath 'bin'
+    New-Item -Path $binPath -ItemType Directory -Force | Out-Null
+    [System.IO.File]::WriteAllText((Join-Path $binPath 'netsh.cmd'), (@(
+        '@echo off'
+        'for %%a in (%*) do if /i "%%a"=="show" goto show'
+        'echo Blocked in tests: request failed'
+        'exit /b 1'
+        ':show'
+        '"%SystemRoot%\System32\netsh.exe" %*'
+        'exit /b %errorlevel%'
+    ) -join "`r`n"))
+
+    foreach ($item in 'lib', 'strings', 'dns-providers.json', 'dns-providers.json.sha256') {
+        Copy-Item -LiteralPath (Join-Path $RepoRoot $item) -Destination $WorkPath -Recurse -Force
+    }
+    return $appPath
+}
+
+function Invoke-AppUnderTest {
+    param(
+        [Parameter(Mandatory = $true)][string]$AppPath,
+        [Parameter(Mandatory = $true)][ValidateSet('File', 'CallOperator')][string]$LaunchMode
+    )
+
+    $runPath = Join-Path (Split-Path -Parent $AppPath) $LaunchMode
+    New-Item -Path (Join-Path $runPath 'AppData') -ItemType Directory -Force | Out-Null
+    $reportPath = Join-Path $runPath 'report.json'
+    $saved = @{ APPDATA = $env:APPDATA; PATH = $env:PATH; NETFORGE_TEST_REPORT = $env:NETFORGE_TEST_REPORT }
+    try {
+        $env:APPDATA = Join-Path $runPath 'AppData'
+        $env:NETFORGE_TEST_REPORT = $reportPath
+        $env:PATH = "$(Join-Path (Split-Path -Parent $AppPath) 'bin');$env:PATH"
+        $common = @('-NoProfile', '-NonInteractive', '-STA', '-ExecutionPolicy', 'Bypass')
+        $console = if ($LaunchMode -eq 'File') {
+            & powershell.exe @common -File $AppPath 2>&1
+        } else {
+            & powershell.exe @common -Command "& '$($AppPath.Replace("'", "''"))'" 2>&1
+        }
+        $exitCode = $LASTEXITCODE
+    } finally {
+        foreach ($name in $saved.Keys) {
+            if ($null -eq $saved[$name]) { Remove-Item -LiteralPath "Env:$name" -ErrorAction SilentlyContinue }
+            else { Set-Item -LiteralPath "Env:$name" -Value $saved[$name] }
+        }
+    }
+
+    $report = if (Test-Path -LiteralPath $reportPath) {
+        [System.IO.File]::ReadAllText($reportPath) | ConvertFrom-Json
+    } else { $null }
+    return [pscustomobject]@{
+        ExitCode = $exitCode
+        Console = ($console | Out-String)
+        Report = $report
+    }
+}
