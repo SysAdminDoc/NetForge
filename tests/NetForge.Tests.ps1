@@ -2353,6 +2353,20 @@ Describe 'RDAP lookup helpers' {
     }
 }
 
+Describe 'DoH health probe' {
+    BeforeAll {
+        Import-NetForgeFunction -Name @('ConvertTo-DnsQueryMessage', 'ConvertTo-DnsBase64Url', 'Wait-WinRtOperation', 'Invoke-DohHealthProbe')
+    }
+
+    It 'reports a server it cannot reach with a one-line reason' {
+        $probe = Invoke-DohHealthProbe -Template 'https://127.0.0.1:9/dns-query'
+
+        $probe.Success | Should -BeFalse
+        $probe.LatencyMs | Should -BeNullOrEmpty
+        $probe.Message | Should -Match '^\S[^\r\n]{10,}$'
+    }
+}
+
 Describe 'DNS resolver benchmark' {
     BeforeAll {
         Import-NetForgeFunction -Name @(

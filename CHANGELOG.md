@@ -28,6 +28,7 @@ All notable changes to NetForge will be documented in this file.
 - Fixed the diagnostics export. Its JSON files are always valid now, and redaction covers the proxy bypass list, mapped drive servers, profile names (file names too) and Wi-Fi networks that only appear in the logs.
 - The DNS benchmark tests every preset in the category you picked. A server that doesn't answer goes to the bottom marked "no answer" and can't be named the fastest anymore.
 - Applying hosts groups leaves the rest of your hosts file byte for byte as it was, accented characters and line endings included, and saves it in one step so a crash can't leave half a file.
+- The DoH health check uses HTTP/2, so working Quad9 and Hurricane Electric servers no longer show as failed. It also shows which HTTP version was used and checks the DNS answer itself.
 
 ## [v1.58.1] - 2026-09-28
 

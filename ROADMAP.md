@@ -56,13 +56,6 @@ From the 2026-12-23 research pass. Findings, labels and sources are in RESEARCH.
   Acceptance: A reset writes a dated `.wfw` file first and stops if that fails. The status message shows its path, and the button imports it again.
   Complexity: S
 
-- [ ] P1 — Run the DoH health check over HTTP/2
-  Why: Healthy Quad9 and Hurricane Electric servers are reported as failed.
-  Evidence: `HttpWebRequest` (8905) got 505 from both, while `Windows.Web.Http.HttpClient` got HTTP/2 and 200 from four providers on the same PC. https://quad9.net/news/blog/doh-http-1-1-retirement/
-  Touches: `Invoke-DohHealthProbe` (8896). Load `System.Runtime.WindowsRuntime`, wrap the async call, and run it off the UI thread.
-  Acceptance: The check passes for dns.quad9.net, ordns.he.net, cloudflare-dns.com and dns.google, shows the HTTP version used, and still fails for a host with an invalid certificate.
-  Complexity: S
-
 - [ ] P1 — Refresh the adapter list when an adapter is added or removed
   Why: Technicians plug in USB network adapters all day, and the list stays stale until Refresh is clicked.
   Evidence: The network change handler (12350-12357) clears the cache but never calls `Refresh-AdapterList` (5235). https://github.com/KurtisLiggett/Simple-IP-Config/issues/206

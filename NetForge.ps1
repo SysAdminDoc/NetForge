@@ -8965,54 +8965,66 @@ function Invoke-EncryptedDnsHealthTest {
             return [Convert]::ToBase64String($Bytes).TrimEnd("=").Replace("+", "-").Replace("/", "_")
         }
 
+        function Wait-WinRtOperation {
+            param($Operation, [type[]]$ResultTypes, [int]$TimeoutMs)
+
+            $asTask = [System.WindowsRuntimeSystemExtensions].GetMethods() | Where-Object {
+                $_.Name -eq "AsTask" -and $_.GetGenericArguments().Count -eq 2 -and $_.GetParameters().Count -eq 1
+            } | Select-Object -First 1
+            $task = $asTask.MakeGenericMethod($ResultTypes).Invoke($null, @($Operation))
+            if (-not $task.Wait($TimeoutMs)) {
+                $Operation.Cancel()
+                throw "no answer within $([int]($TimeoutMs / 1000)) seconds"
+            }
+            return $task.Result
+        }
         function Invoke-DohHealthProbe {
             param([string]$Template)
 
+            $client = $null
             try {
-                [System.Net.ServicePointManager]::SecurityProtocol = [System.Net.SecurityProtocolType]::Tls12
+                # HttpWebRequest only speaks HTTP/1.1, which several DoH services have dropped.
+                Add-Type -AssemblyName System.Runtime.WindowsRuntime
+                [void][Windows.Web.Http.HttpClient, Windows.Web, ContentType = WindowsRuntime]
+                [void][Windows.Web.Http.Filters.HttpBaseProtocolFilter, Windows.Web, ContentType = WindowsRuntime]
+
+                $filter = New-Object Windows.Web.Http.Filters.HttpBaseProtocolFilter
+                $filter.AllowUI = $false
+                $filter.CacheControl.ReadBehavior = "NoCache"
+                $client = New-Object Windows.Web.Http.HttpClient($filter)
+
                 $query = ConvertTo-DnsBase64Url -Bytes (ConvertTo-DnsQueryMessage)
                 $separator = if ($Template.Contains("?")) { "&" } else { "?" }
-                $uri = "$Template$separator" + "dns=$query"
+                $request = New-Object Windows.Web.Http.HttpRequestMessage([Windows.Web.Http.HttpMethod]::Get, [uri]"$Template${separator}dns=$query")
+                $request.Headers.Accept.ParseAdd("application/dns-message")
 
-                $request = [System.Net.HttpWebRequest]::Create($uri)
-                $request.Method = "GET"
-                $request.Accept = "application/dns-message"
-                $request.UserAgent = "NetForge"
-                $request.Timeout = 7000
-                $request.ReadWriteTimeout = 7000
                 $stopwatch = [System.Diagnostics.Stopwatch]::StartNew()
+                $response = Wait-WinRtOperation -Operation $client.SendRequestAsync($request) -ResultTypes ([Windows.Web.Http.HttpResponseMessage], [Windows.Web.Http.HttpProgress]) -TimeoutMs 7000
+                $buffer = Wait-WinRtOperation -Operation $response.Content.ReadAsBufferAsync() -ResultTypes ([Windows.Storage.Streams.IBuffer, Windows.Storage.Streams, ContentType = WindowsRuntime], [uint64]) -TimeoutMs 7000
+                $stopwatch.Stop()
+                $toArray = [System.Runtime.InteropServices.WindowsRuntime.WindowsRuntimeBufferExtensions].GetMethod("ToArray", [type[]]@([Windows.Storage.Streams.IBuffer]))
+                $body = [byte[]]$toArray.Invoke($null, @($buffer))
 
-                $response = $request.GetResponse()
-                try {
-                    $stream = $response.GetResponseStream()
-                    $memory = New-Object System.IO.MemoryStream
-                    $stream.CopyTo($memory)
-                    $stopwatch.Stop()
-                    $length = $memory.Length
+                $httpVersion = switch ([string]$response.Version) { "Http20" { "HTTP/2" } "Http30" { "HTTP/3" } "Http11" { "HTTP/1.1" } default { [string]$response.Version } }
+                if ([int]$response.StatusCode -ne 200) { throw "$httpVersion status $([int]$response.StatusCode)" }
+                if ($body.Length -lt 12) { throw "short DNS response ($($body.Length) bytes)" }
+                if (($body[3] -band 0x0F) -ne 0) { throw "DNS error code $($body[3] -band 0x0F)" }
 
-                    if ([int]$response.StatusCode -ne 200) {
-                        throw "HTTP $([int]$response.StatusCode)"
-                    }
-                    if ($length -lt 12) {
-                        throw "short DNS response ($length bytes)"
-                    }
-
-                    return [pscustomobject]@{
-                        Protocol = "DoH"
-                        Success = $true
-                        Message = "HTTPS 200, DNS response $length bytes"
-                        LatencyMs = [int][Math]::Max(1, [Math]::Round($stopwatch.Elapsed.TotalMilliseconds))
-                    }
-                } finally {
-                    if ($response) { $response.Close() }
+                return [pscustomobject]@{
+                    Protocol = "DoH"
+                    Success = $true
+                    Message = "$httpVersion 200, DNS response $($body.Length) bytes"
+                    LatencyMs = [int][Math]::Max(1, [Math]::Round($stopwatch.Elapsed.TotalMilliseconds))
                 }
             } catch {
                 return [pscustomobject]@{
                     Protocol = "DoH"
                     Success = $false
-                    Message = $_.Exception.Message
+                    Message = ([string]($_.Exception.GetBaseException().Message -split "`r?`n" | Where-Object { $_.Trim() } | Select-Object -Last 1)).Trim()
                     LatencyMs = $null
                 }
+            } finally {
+                if ($client) { $client.Dispose() }
             }
         }
 
