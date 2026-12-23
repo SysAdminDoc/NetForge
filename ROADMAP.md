@@ -56,13 +56,6 @@ From the 2026-12-23 research pass. Findings, labels and sources are in RESEARCH.
   Acceptance: A reset writes a dated `.wfw` file first and stops if that fails. The status message shows its path, and the button imports it again.
   Complexity: S
 
-- [ ] P1 — Save the hosts file without changing characters, in one atomic step
-  Why: Accented characters in a user's own comments are destroyed, and a crash mid-copy can leave a partial file. Other hosts editors lost user trust over damaged files.
-  Evidence: `Set-Content -Encoding ASCII` (15021) turned `é` into `??` in a test, and `File.Copy` (15022) isn't atomic. https://github.com/oldj/SwitchHosts/issues/656, https://github.com/microsoft/PowerToys/issues/39856
-  Touches: `Save-HostsGroups` (14996). Detect and keep the file's encoding, then use `File.Replace` with a backup, as 10401 and 10747 already do.
-  Acceptance: For ANSI, UTF-8 and UTF-8 with BOM files, every byte outside the NetForge block is unchanged after a save, and the previous file exists as a backup.
-  Complexity: S
-
 - [ ] P1 — Run the DoH health check over HTTP/2
   Why: Healthy Quad9 and Hurricane Electric servers are reported as failed.
   Evidence: `HttpWebRequest` (8905) got 505 from both, while `Windows.Web.Http.HttpClient` got HTTP/2 and 200 from four providers on the same PC. https://quad9.net/news/blog/doh-http-1-1-retirement/

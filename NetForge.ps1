@@ -4494,6 +4494,27 @@ function Get-HostsFilePath {
     return (Join-Path $env:WinDir "System32\drivers\etc\hosts")
 }
 
+function Get-HostsFileContent {
+    # Returns the text with the encoding that turns it back into the same bytes.
+    param([string]$Path)
+
+    if (-not (Test-Path -LiteralPath $Path -PathType Leaf)) {
+        return [pscustomobject]@{ Text = ""; Encoding = (New-Object System.Text.UTF8Encoding($false)) }
+    }
+
+    $bytes = [System.IO.File]::ReadAllBytes($Path)
+    if ($bytes.Length -ge 2 -and (($bytes[0] -eq 0xFF -and $bytes[1] -eq 0xFE) -or ($bytes[0] -eq 0xFE -and $bytes[1] -eq 0xFF))) {
+        throw "The hosts file is saved as UTF-16, which Windows can't use. Save it as UTF-8 or ANSI, then try again."
+    }
+
+    foreach ($encoding in (New-Object System.Text.UTF8Encoding($false)), [System.Text.Encoding]::Default, [System.Text.Encoding]::GetEncoding(28591)) {
+        $text = $encoding.GetString($bytes)
+        if ([System.Linq.Enumerable]::SequenceEqual([byte[]]$encoding.GetBytes($text), [byte[]]$bytes)) {
+            return [pscustomobject]@{ Text = $text; Encoding = $encoding }
+        }
+    }
+}
+
 function Get-HostsManagedSectionLimits {
     return [pscustomobject]@{
         MaxGroups = 64
@@ -4681,38 +4702,25 @@ function ConvertTo-HostsManagedSection {
 }
 
 function Update-HostsManagedSection {
+    # Replaces the NetForge block, or adds one at the end. The rest of the text stays as it is.
     param(
         [string]$CurrentText,
         [object[]]$Groups
     )
 
-    $begin = Get-HostsSectionBeginMarker
-    $end = Get-HostsSectionEndMarker
-    $sectionLines = @((ConvertTo-HostsManagedSection -Groups $Groups) -split "`r?`n")
-    $lines = @(([string]$CurrentText) -split "`r?`n")
-    $beginIndex = -1
-    $endIndex = -1
+    $begin = [regex]::Escape((Get-HostsSectionBeginMarker))
+    $end = [regex]::Escape((Get-HostsSectionEndMarker))
+    $newLine = if ($CurrentText.Contains("`n") -and -not $CurrentText.Contains("`r`n")) { "`n" } else { "`r`n" }
+    $section = (ConvertTo-HostsManagedSection -Groups $Groups) -replace "`r`n", $newLine
 
-    for ($i = 0; $i -lt $lines.Count; $i++) {
-        if ($lines[$i].Trim() -eq $begin) { $beginIndex = $i }
-        if ($beginIndex -ge 0 -and $lines[$i].Trim() -eq $end) {
-            $endIndex = $i
-            break
-        }
+    # The lookahead keeps a stray begin marker higher up from swallowing the lines after it.
+    $block = [regex]::Match($CurrentText, "(?ms)(?:^|(?<=\A\uFEFF))[ \t]*$begin[ \t]*\r?\n(?:(?!^[ \t]*$begin).)*?^[ \t]*$end[ \t]*(?=\r?$)")
+    if ($block.Success) {
+        return $CurrentText.Substring(0, $block.Index) + $section + $CurrentText.Substring($block.Index + $block.Length)
     }
 
-    $newLines = @()
-    if ($beginIndex -ge 0 -and $endIndex -ge $beginIndex) {
-        if ($beginIndex -gt 0) { $newLines += $lines[0..($beginIndex - 1)] }
-        $newLines += $sectionLines
-        if ($endIndex -lt ($lines.Count - 1)) { $newLines += $lines[($endIndex + 1)..($lines.Count - 1)] }
-    } else {
-        $newLines += $lines
-        if ($newLines.Count -gt 0 -and -not [string]::IsNullOrWhiteSpace($newLines[-1])) { $newLines += "" }
-        $newLines += $sectionLines
-    }
-
-    return (($newLines -join "`r`n").TrimEnd() + "`r`n")
+    $separator = if ($CurrentText.Trim([char]0xFEFF).Length -eq 0 -or $CurrentText.EndsWith("`n")) { "" } else { $newLine }
+    return $CurrentText + $separator + $section + $newLine
 }
 
 function Format-HostsGroupRows {
@@ -14933,12 +14941,7 @@ function Update-HostsGroupList {
 
 function Refresh-HostsGroups {
     try {
-        $path = Get-HostsFilePath
-        $text = ""
-        if (Test-Path -LiteralPath $path -PathType Leaf) {
-            $text = Get-Content -Raw -LiteralPath $path
-        }
-        $script:HostsGroups = @(ConvertFrom-HostsManagedSection -Text $text)
+        $script:HostsGroups = @(ConvertFrom-HostsManagedSection -Text (Get-HostsFileContent -Path (Get-HostsFilePath)).Text)
         Update-HostsGroupList
         Update-Status "Hosts groups refreshed" -Type Success
         Write-OperationLog -Action "Refresh hosts groups" -Result "Succeeded" -Detail "Groups=$(@($script:HostsGroups).Count)"
@@ -15033,10 +15036,7 @@ function Save-HostsGroups {
 
     try {
         $path = Get-HostsFilePath
-        $currentText = ""
-        if (Test-Path -LiteralPath $path -PathType Leaf) {
-            $currentText = Get-Content -Raw -LiteralPath $path
-        }
+        $current = Get-HostsFileContent -Path $path
 
         $backupDir = Join-Path $script:ConfigPath "HostsBackups"
         if (-not (Test-Path -LiteralPath $backupDir)) {
@@ -15047,12 +15047,16 @@ function Save-HostsGroups {
             Copy-Item -LiteralPath $path -Destination $backupPath -Force
         }
 
-        $newText = Update-HostsManagedSection -CurrentText $currentText -Groups @($script:HostsGroups)
+        $newText = Update-HostsManagedSection -CurrentText $current.Text -Groups @($script:HostsGroups)
         $hostsDir = Split-Path -Parent $path
         $tempHostsPath = Join-Path $hostsDir "hosts.netforge.$([guid]::NewGuid().ToString('N')).tmp"
         try {
-            Set-Content -LiteralPath $tempHostsPath -Value $newText -Encoding ASCII
-            [System.IO.File]::Copy($tempHostsPath, $path, $true)
+            [System.IO.File]::WriteAllBytes($tempHostsPath, $current.Encoding.GetBytes($newText))
+            if (Test-Path -LiteralPath $path -PathType Leaf) {
+                [System.IO.File]::Replace($tempHostsPath, $path, [NullString]::Value, $true)
+            } else {
+                [System.IO.File]::Move($tempHostsPath, $path)
+            }
         } finally {
             if (Test-Path -LiteralPath $tempHostsPath) {
                 Remove-Item -LiteralPath $tempHostsPath -Force -ErrorAction SilentlyContinue

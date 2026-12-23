@@ -27,6 +27,7 @@ All notable changes to NetForge will be documented in this file.
 - Error messages from background tools now show the actual problem without PowerShell's wrapper text around it.
 - Fixed the diagnostics export. Its JSON files are always valid now, and redaction covers the proxy bypass list, mapped drive servers, profile names (file names too) and Wi-Fi networks that only appear in the logs.
 - The DNS benchmark tests every preset in the category you picked. A server that doesn't answer goes to the bottom marked "no answer" and can't be named the fastest anymore.
+- Applying hosts groups leaves the rest of your hosts file byte for byte as it was, accented characters and line endings included, and saves it in one step so a crash can't leave half a file.
 
 ## [v1.58.1] - 2026-09-28
 

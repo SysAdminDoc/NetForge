@@ -3178,6 +3178,113 @@ Describe 'Diagnostic target validation' {
     }
 }
 
+Describe 'Hosts file saving' {
+    BeforeAll {
+        Add-Type -AssemblyName PresentationFramework
+        Import-NetForgeFunction -Name @(
+            'Get-ApplyValidationResult',
+            'Test-ValidIP',
+            'Get-HostsSectionBeginMarker',
+            'Get-HostsSectionEndMarker',
+            'Get-HostsFilePath',
+            'Get-HostsFileContent',
+            'Get-HostsManagedSectionLimits',
+            'Test-HostsManagedSectionLimits',
+            'ConvertTo-HostsEntryHostNames',
+            'ConvertFrom-HostsManagedSection',
+            'ConvertTo-HostsManagedSection',
+            'Update-HostsManagedSection',
+            'Refresh-HostsGroups',
+            'Save-HostsGroups'
+        )
+        function global:Show-MessageBox { param($Message, $Title, $Buttons, $Icon) return [System.Windows.MessageBoxResult]::Yes }
+        function global:Update-HostsGroupList { }
+        function global:Update-Status { param($Message, $Type) $script:HostsStatus = $Message }
+        function global:Write-OperationLog { param($Action, $Result, $Detail) }
+        function global:ipconfig { }
+
+        $script:accented = [string][char]0xE9
+        $script:latin = [System.Text.Encoding]::GetEncoding(28591)
+        $script:block = "# NETFORGE HOSTS BEGIN`r`n# NetForge group: Old | enabled`r`n10.9.9.9 old.local`r`n`r`n# NETFORGE HOSTS END"
+
+        function Get-HostsTestGroup {
+            param([string]$Name)
+            return [pscustomobject]@{ Name = $Name; Enabled = $true; Entries = @([pscustomobject]@{ Address = '10.0.0.1'; HostNames = @('test.local') }) }
+        }
+    }
+
+    BeforeEach {
+        $script:ConfigPath = Join-Path $TestDrive ([guid]::NewGuid().ToString('N'))
+        New-Item -Path $script:ConfigPath -ItemType Directory | Out-Null
+        $script:hostsPath = Join-Path $script:ConfigPath 'hosts'
+        Mock Get-HostsFilePath { $script:hostsPath }
+        $script:HostsStatus = ''
+    }
+
+    AfterAll {
+        'Show-MessageBox', 'Update-HostsGroupList', 'Update-Status', 'Write-OperationLog', 'ipconfig' | ForEach-Object { Remove-Item -LiteralPath "function:global:$_" -ErrorAction SilentlyContinue }
+    }
+
+    It 'changes no byte outside the NetForge block in a <Kind> file' -ForEach @(
+        @{ Kind = 'ANSI'; Bom = @(); Accent = @(0xE9); LineEnd = "`r`n" }
+        @{ Kind = 'UTF-8'; Bom = @(); Accent = @(0xC3, 0xA9); LineEnd = "`r`n" }
+        @{ Kind = 'UTF-8 with BOM'; Bom = @(0xEF, 0xBB, 0xBF); Accent = @(0xC3, 0xA9); LineEnd = "`r`n" }
+        @{ Kind = 'UTF-8 with LF line ends'; Bom = @(); Accent = @(0xC3, 0xA9); LineEnd = "`n" }
+    ) {
+        $accentBytes = $script:latin.GetString([byte[]]$Accent)
+        $before = $script:latin.GetString([byte[]]$Bom) + "# caf$accentBytes server$LineEnd`t10.1.1.1   shop  $LineEnd"
+        $after = "$LineEnd# after $accentBytes$LineEnd$LineEnd  $LineEnd"
+        $original = $script:latin.GetBytes($before + $script:block + $after)
+        [System.IO.File]::WriteAllBytes($script:hostsPath, $original)
+
+        $groupName = "D$($script:accented)p$([char]0xF4)t"
+        $script:HostsGroups = @(Get-HostsTestGroup -Name $groupName)
+        Save-HostsGroups
+
+        $script:HostsStatus | Should -Be 'Hosts groups applied'
+        $saved = $script:latin.GetString([System.IO.File]::ReadAllBytes($script:hostsPath))
+        $saved.StartsWith($before + '# NETFORGE HOSTS BEGIN', [System.StringComparison]::Ordinal) | Should -BeTrue
+        $saved.EndsWith('# NETFORGE HOSTS END' + $after, [System.StringComparison]::Ordinal) | Should -BeTrue
+        $saved | Should -Match '10\.0\.0\.1 test\.local'
+        $saved | Should -Not -Match 'old\.local'
+
+        $script:HostsGroups[0].Name | Should -BeExactly $groupName
+        $backups = @(Get-ChildItem -LiteralPath (Join-Path $script:ConfigPath 'HostsBackups'))
+        $backups.Count | Should -Be 1
+        [Convert]::ToBase64String([System.IO.File]::ReadAllBytes($backups[0].FullName)) | Should -Be ([Convert]::ToBase64String($original))
+        @(Get-ChildItem -LiteralPath $script:ConfigPath -Filter '*.tmp') | Should -BeNullOrEmpty
+    }
+
+    It 'adds its block after a file that has none, and starts a new line when it has to' {
+        foreach ($start in "10.1.1.1 shop", "10.1.1.1 shop`r`n", "10.1.1.1 shop`n") {
+            [System.IO.File]::WriteAllText($script:hostsPath, $start)
+            $script:HostsGroups = @(Get-HostsTestGroup -Name 'Work')
+            Save-HostsGroups
+            [System.IO.File]::ReadAllText($script:hostsPath) | Should -Match "^10\.1\.1\.1 shop\r?\n# NETFORGE HOSTS BEGIN"
+        }
+    }
+
+    It 'keeps lines that follow a begin marker with no end' {
+        $text = "# NETFORGE HOSTS BEGIN`r`n10.1.1.1 mine`r`n$($script:block)`r`n"
+
+        $result = Update-HostsManagedSection -CurrentText $text -Groups @(Get-HostsTestGroup -Name 'Work')
+
+        $result | Should -Match '10\.1\.1\.1 mine'
+        $result | Should -Not -Match 'old\.local'
+    }
+
+    It 'leaves a UTF-16 file alone and says why' {
+        $bytes = [System.Text.Encoding]::Unicode.GetPreamble() + [System.Text.Encoding]::Unicode.GetBytes("10.1.1.1 shop`r`n")
+        [System.IO.File]::WriteAllBytes($script:hostsPath, $bytes)
+        $script:HostsGroups = @(Get-HostsTestGroup -Name 'Work')
+
+        Save-HostsGroups
+
+        $script:HostsStatus | Should -Match 'UTF-16'
+        [Convert]::ToBase64String([System.IO.File]::ReadAllBytes($script:hostsPath)) | Should -Be ([Convert]::ToBase64String($bytes))
+    }
+}
+
 Describe 'Hosts group name security' {
     BeforeAll {
         Import-NetForgeFunction -Name @('Test-HostsGroupName')
