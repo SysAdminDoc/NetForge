@@ -205,7 +205,7 @@
     "label.profileCompact": "Profile",
     "label.profileDetails": "PROFILE DETAILS",
     "label.autoApplyInspector": "Auto-Apply Inspector",
-    "label.benchmarkDesc": "Benchmark selected preset resolvers (5 queries each)",
+    "label.benchmarkDesc": "Tests every preset in the category chosen above (5 queries each)",
     "label.capabilityMatrix": "CAPABILITY MATRIX",
     "label.dnsBenchmark": "DNS RESOLVER BENCHMARK",
     "label.hostCapabilities": "Host capabilities for NetForge features",

@@ -205,7 +205,7 @@
     "label.profileCompact": "Perfil",
     "label.profileDetails": "DETALLES DEL PERFIL",
     "label.autoApplyInspector": "Inspector de auto-aplicación",
-    "label.benchmarkDesc": "Comparar resolvers preseleccionados (5 consultas cada uno)",
+    "label.benchmarkDesc": "Prueba todos los DNS de la categoría elegida arriba (5 consultas cada uno)",
     "label.capabilityMatrix": "MATRIZ DE CAPACIDADES",
     "label.dnsBenchmark": "BENCHMARK DE RESOLVERS DNS",
     "label.hostCapabilities": "Capacidades del host para funciones de NetForge",

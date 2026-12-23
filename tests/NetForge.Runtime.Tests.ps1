@@ -180,3 +180,31 @@ Describe 'Diagnostics archive' {
         $script:Run.Report.PrivacyFalse.Leaks | Should -Contain 'Profiles/Garbage place.json: garbage-secret'
     }
 }
+
+Describe 'DNS benchmark' {
+    BeforeAll {
+        $appPath = New-AppUnderTest -RepoRoot $script:RepoRoot -WorkPath (Join-Path $TestDrive 'app-dns') -DriverPath (Join-Path $PSScriptRoot 'runtime\DnsTools.driver.ps1')
+        $script:Run = Invoke-AppUnderTest -AppPath $appPath -LaunchMode File
+        $script:Run.ExitCode | Should -Be 0 -Because $script:Run.Console
+        $script:Run.Report.Benchmark.StubErrors | Should -BeNullOrEmpty
+        $script:Rows = @($script:Run.Report.Benchmark.Lines | Select-Object -Skip 4 | Where-Object { $_ -match '%\s+\d+$' })
+    }
+
+    It 'tests every preset in the chosen category and no others' {
+        $script:Rows.Count | Should -Be 18
+        @($script:Rows | Where-Object { $_ -match '^Other' }) | Should -BeNullOrEmpty
+    }
+
+    It 'names the quickest server that answered' {
+        $script:Run.Report.Benchmark.Lines[-1] | Should -Match '^Fastest: Fast \('
+    }
+
+    It 'lists servers that stay silent or refuse last, as no answer' {
+        $script:Rows[-2..-1] -join "`n" | Should -Match '(?s)^(Silent|Refusing)\s+no answer.*\n(Silent|Refusing)\s+no answer'
+    }
+
+    It 'says so when nothing answered' {
+        $script:Run.Report.AllSilent.Output | Should -Match 'No server answered'
+        $script:Run.Report.AllSilent.Output | Should -Not -Match 'Fastest'
+    }
+}

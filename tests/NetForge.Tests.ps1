@@ -2382,6 +2382,20 @@ Describe 'DNS resolver benchmark' {
         $report | Should -Match 'SlowDNS'
     }
 
+    It 'ranks a server that never answered last and never names it the fastest' {
+        $results = @(
+            (Format-DnsBenchmarkResult -Server 'DeadDNS' -Queries 2 -Successes 0 -Failures 2 -MinMs 0 -AvgMs 0 -MaxMs 0),
+            (Format-DnsBenchmarkResult -Server 'LiveDNS' -Queries 5 -Successes 4 -Failures 1 -MinMs 5 -AvgMs 10 -MaxMs 15)
+        )
+
+        $lines = (Format-DnsBenchmarkReport -Results $results) -split "`n"
+
+        $lines[-1] | Should -Be 'Fastest: LiveDNS (10 ms avg)'
+        $lines[4] | Should -Match '^LiveDNS'
+        $lines[5] | Should -Match '^DeadDNS\s+no answer\s+100%'
+        (Format-DnsBenchmarkReport -Results $results[0]) | Should -Not -Match 'Fastest'
+    }
+
     It 'handles empty benchmark results' {
         $report = Format-DnsBenchmarkReport -Results @()
 

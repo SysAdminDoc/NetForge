@@ -63,13 +63,6 @@ From the 2026-12-23 research pass. Findings, labels and sources are in RESEARCH.
   Acceptance: For ANSI, UTF-8 and UTF-8 with BOM files, every byte outside the NetForge block is unchanged after a save, and the previous file exists as a backup.
   Complexity: S
 
-- [ ] P1 — Fix the DNS benchmark's server list and ranking
-  Why: It returns one failed row for all servers and can name a dead server the fastest.
-  Evidence: Three loopback presets gave one row because of `-ArgumentList @(,$servers), 5` (7521). `Format-DnsBenchmarkReport` (7400) ranked a server with 100% failures first at 0 ms. Only the first 15 presets are ever tested.
-  Touches: `Invoke-DnsBenchmark` (7425), `Format-DnsBenchmarkReport`.
-  Acceptance: With three local DNS stubs, one of them silent, the report has three rows, the silent one is last and marked "no answer", and "Fastest" names a server that replied. Every preset in the selected category is tested.
-  Complexity: S
-
 - [ ] P1 — Run the DoH health check over HTTP/2
   Why: Healthy Quad9 and Hurricane Electric servers are reported as failed.
   Evidence: `HttpWebRequest` (8905) got 505 from both, while `Windows.Web.Http.HttpClient` got HTTP/2 and 200 from four providers on the same PC. https://quad9.net/news/blog/doh-http-1-1-retirement/

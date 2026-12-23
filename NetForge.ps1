@@ -2139,7 +2139,7 @@ function Apply-Localization {
                                                 <ColumnDefinition Width="*"/>
                                                 <ColumnDefinition Width="Auto"/>
                                             </Grid.ColumnDefinitions>
-                                            <TextBlock Grid.Column="0" Text="Benchmark selected preset resolvers (5 queries each)" FontSize="12" Foreground="{DynamicResource TextSecondaryBrush}" VerticalAlignment="Center"/>
+                                            <TextBlock Grid.Column="0" Text="Tests every preset in the category chosen above (5 queries each)" FontSize="12" Foreground="{DynamicResource TextSecondaryBrush}" VerticalAlignment="Center"/>
                                             <Button x:Name="btnDnsBenchmark" Grid.Column="1" Content="Run Benchmark" Style="{StaticResource PrimaryButton}" Padding="16,8"/>
                                         </Grid>
 
@@ -7411,14 +7411,22 @@ function Format-DnsBenchmarkReport {
     $lines += "{0,-20} {1,6} {2,6} {3,6} {4,8} {5,8}" -f "Server", "Min", "Avg", "Max", "Fail%", "Queries"
     $lines += "{0,-20} {1,6} {2,6} {3,6} {4,8} {5,8}" -f ("=" * 20), ("=" * 6), ("=" * 6), ("=" * 6), ("=" * 8), ("=" * 8)
 
-    $sorted = @($Results | Sort-Object AvgMs)
+    $sorted = @($Results | Sort-Object -Property @{ Expression = { $_.Successes -eq 0 } }, AvgMs)
     foreach ($r in $sorted) {
-        $lines += "{0,-20} {1,5}ms {2,5}ms {3,5}ms {4,7}% {5,8}" -f $r.Server, $r.MinMs, $r.AvgMs, $r.MaxMs, $r.FailRate, $r.Queries
+        if ($r.Successes -eq 0) {
+            $lines += "{0,-20} {1,-20} {2,8} {3,8}" -f $r.Server, "no answer", "$($r.FailRate)%", $r.Queries
+        } else {
+            $lines += "{0,-20} {1,5}ms {2,5}ms {3,5}ms {4,7}% {5,8}" -f $r.Server, $r.MinMs, $r.AvgMs, $r.MaxMs, $r.FailRate, $r.Queries
+        }
     }
 
     $lines += ""
     $best = $sorted[0]
-    $lines += "Fastest: $($best.Server) ($($best.AvgMs) ms avg)"
+    if ($best.Successes -eq 0) {
+        $lines += "No server answered. This network may block DNS to outside servers."
+    } else {
+        $lines += "Fastest: $($best.Server) ($($best.AvgMs) ms avg)"
+    }
 
     return ($lines -join "`n")
 }
@@ -7448,9 +7456,11 @@ function Invoke-DnsBenchmark {
         return
     }
 
+    $category = if ($script:cmbDnsCategory.SelectedItem) { [string]$script:cmbDnsCategory.SelectedItem.Content } else { "All Categories" }
     $servers = @()
     foreach ($key in $script:DnsPresets.Keys) {
         $preset = $script:DnsPresets[$key]
+        if ($category -ne "All Categories" -and $preset.Category -ne $category) { continue }
         # The benchmark sends plain DNS queries, which encrypted-only services don't offer.
         if ($preset.Primary -and $preset.Primary -ne "DHCP" -and @($preset.Capabilities) -notcontains "encrypted-only") {
             $servers += [pscustomobject]@{ Name = $key; Address = $preset.Primary }
@@ -7461,10 +7471,6 @@ function Invoke-DnsBenchmark {
         $script:txtDnsBenchmarkOutput.Text = "No DNS resolver addresses to benchmark."
         Update-Status "DNS benchmark: no resolvers" -Type Warning
         return
-    }
-
-    if ($servers.Count -gt 15) {
-        $servers = @($servers | Select-Object -First 15)
     }
 
     $script:btnDnsBenchmark.IsEnabled = $false
@@ -7484,27 +7490,77 @@ function Invoke-DnsBenchmark {
             return $id + $flags + $counts + $name + $qtype + $qclass
         }
 
+        function New-DnsQueryClient {
+            param([string]$Address)
+
+            $ipAddr = [System.Net.IPAddress]::Parse($Address)
+            $client = New-Object System.Net.Sockets.UdpClient($ipAddr.AddressFamily)
+            $client.Client.SendTimeout = 2000
+            $client.Client.ReceiveTimeout = 2000
+            $client.Connect((New-Object System.Net.IPEndPoint($ipAddr, 53)))
+            return $client
+        }
+
+        $query = ConvertTo-DnsQueryMessage
+
+        # Ask every server at once first, so the silent ones share one wait instead of taking turns.
+        $answered = @{}
+        $probeRounds = 2
+        for ($round = 0; $round -lt $probeRounds; $round++) {
+            $waiting = @{}
+            foreach ($server in $ServerList) {
+                if ($answered[$server.Name]) { continue }
+                try {
+                    $waiting[$server.Name] = New-DnsQueryClient -Address $server.Address
+                    [void]$waiting[$server.Name].Send($query, $query.Length)
+                } catch {
+                    if ($waiting[$server.Name]) { $waiting[$server.Name].Dispose(); $waiting.Remove($server.Name) }
+                }
+            }
+            $watch = [System.Diagnostics.Stopwatch]::StartNew()
+            while ($waiting.Count -gt 0 -and $watch.ElapsedMilliseconds -lt 2000) {
+                foreach ($name in @($waiting.Keys)) {
+                    if ($waiting[$name].Available -gt 0) {
+                        $answered[$name] = $true
+                        $waiting[$name].Dispose()
+                        $waiting.Remove($name)
+                    }
+                }
+                Start-Sleep -Milliseconds 20
+            }
+            foreach ($client in $waiting.Values) { $client.Dispose() }
+        }
+
         $results = @()
         foreach ($server in $ServerList) {
+            if (-not $answered[$server.Name]) {
+                $results += [pscustomobject]@{
+                    Server = $server.Name
+                    Queries = $probeRounds
+                    Successes = 0
+                    Failures = $probeRounds
+                    MinMs = 0
+                    AvgMs = 0
+                    MaxMs = 0
+                }
+                continue
+            }
+
             $latencies = @()
             $failures = 0
 
             for ($i = 0; $i -lt $QueryCount; $i++) {
                 $client = $null
                 try {
-                    $ipAddr = [System.Net.IPAddress]::Parse($server.Address)
-                    $client = New-Object System.Net.Sockets.UdpClient($ipAddr.AddressFamily)
-                    $client.Client.SendTimeout = 2000
-                    $client.Client.ReceiveTimeout = 2000
-                    $endpoint = New-Object System.Net.IPEndPoint($ipAddr, 53)
-                    $query = ConvertTo-DnsQueryMessage
+                    $client = New-DnsQueryClient -Address $server.Address
+                    $remoteEp = New-Object System.Net.IPEndPoint([System.Net.IPAddress]::Any, 0)
                     $sw = [System.Diagnostics.Stopwatch]::StartNew()
-                    $client.Connect($endpoint)
                     [void]$client.Send($query, $query.Length)
-                    $anyAddr = if ($ipAddr.AddressFamily -eq [System.Net.Sockets.AddressFamily]::InterNetworkV6) { [System.Net.IPAddress]::IPv6Any } else { [System.Net.IPAddress]::Any }
-                    $remoteEp = New-Object System.Net.IPEndPoint($anyAddr, 0)
-                    [void]$client.Receive([ref]$remoteEp)
+                    $reply = $client.Receive([ref]$remoteEp)
                     $sw.Stop()
+                    # The low four bits of byte 3 are the DNS result code. A server that refuses
+                    # is quick to reply but no use as a resolver.
+                    if ($reply.Length -lt 12 -or ($reply[3] -band 0x0F) -ne 0) { throw "No usable DNS answer." }
                     $latencies += $sw.Elapsed.TotalMilliseconds
                 } catch {
                     $failures++
