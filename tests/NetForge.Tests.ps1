@@ -5141,3 +5141,57 @@ Describe 'Extra IPv4 addresses' {
         { Invoke-AdapterIPTarget -Adapter $script:FakeAdapter -Target $target } | Should -Throw '*turned DHCP off*'
     }
 }
+
+Describe 'Free address finder' {
+    BeforeAll {
+        Import-NetForgeFunction -Name @(
+            'Test-ValidIPv4Address',
+            'ConvertTo-UInt32IPv4',
+            'ConvertFrom-UInt32IPv4',
+            'Get-FreeAddressScanPlan',
+            'Get-ArpProbeScript',
+            'Format-FreeAddressScanResult'
+        )
+        function Get-UiString { param($Key, $DefaultValue) $DefaultValue }
+    }
+
+    It 'plans only addresses inside the adapter network and skips its own address' {
+        $plan = Get-FreeAddressScanPlan -RangeText '192.168.1.99-102' -LocalAddress '192.168.1.100' -LocalPrefix 24
+        $plan.Network | Should -Be '192.168.1.0/24'
+        @($plan.Addresses) | Should -Be @('192.168.1.99', '192.168.1.101', '192.168.1.102')
+
+        $whole = Get-FreeAddressScanPlan -RangeText '' -LocalAddress '10.0.0.5' -LocalPrefix 29
+        @($whole.Addresses) | Should -Be @('10.0.0.1', '10.0.0.2', '10.0.0.3', '10.0.0.4', '10.0.0.6')
+
+        { Get-FreeAddressScanPlan -RangeText '192.168.2.1-5' -LocalAddress '192.168.1.100' -LocalPrefix 24 } | Should -Throw '*inside this adapter*'
+        { Get-FreeAddressScanPlan -RangeText '192.168.1.0-10' -LocalAddress '192.168.1.100' -LocalPrefix 24 } | Should -Throw '*inside this adapter*'
+        { Get-FreeAddressScanPlan -RangeText '' -LocalAddress '10.0.0.5' -LocalPrefix 16 } | Should -Throw '*256 or fewer*'
+    }
+
+    It 'asks one address at a time with a pause, lists who answered and says a silent address can still be taken' {
+        $calls = New-Object System.Collections.ArrayList
+        $sender = {
+            param([string]$Destination, [string]$Source)
+            [void]$calls.Add([pscustomobject]@{ Address = $Destination; Source = $Source; At = [System.Diagnostics.Stopwatch]::GetTimestamp() })
+            if ($Destination -in @('192.168.1.1', '192.168.1.3')) { return 'AA-BB-CC-00-11-22' }
+            return ''
+        }.GetNewClosure()
+
+        $probe = Get-ArpProbeScript
+        $scan = & $probe -Addresses @('192.168.1.1', '192.168.1.2', '192.168.1.3', '192.168.1.4') -SourceAddress '192.168.1.100' -DelayMilliseconds 50 -Sender $sender
+
+        @($calls | ForEach-Object Address) | Should -Be @('192.168.1.1', '192.168.1.2', '192.168.1.3', '192.168.1.4')
+        @($calls | ForEach-Object Source | Select-Object -Unique) | Should -Be @('192.168.1.100')
+        for ($i = 1; $i -lt $calls.Count; $i++) {
+            (($calls[$i].At - $calls[$i - 1].At) * 1000.0 / [System.Diagnostics.Stopwatch]::Frequency) | Should -BeGreaterOrEqual 50
+        }
+        @($scan.Answered | ForEach-Object IPAddress) | Should -Be @('192.168.1.1', '192.168.1.3')
+        @($scan.Silent) | Should -Be @('192.168.1.2', '192.168.1.4')
+
+        $text = Format-FreeAddressScanResult -Scan $scan -Network '192.168.1.0/24' -Gateway '192.168.1.1' -Suggestion '192.168.1.2'
+        $text | Should -Match '192\.168\.1\.1\s+AA-BB-CC-00-11-22\s+\(gateway\)'
+        $text | Should -Match 'Suggested free address: 192\.168\.1\.2'
+        $text | Should -Match "switched off or asleep doesn't answer"
+        $text | Should -Not -Match 'Suggested free address: 192\.168\.1\.1\b'
+    }
+}

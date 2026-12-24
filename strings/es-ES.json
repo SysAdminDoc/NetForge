@@ -350,6 +350,20 @@
     "timedRevert.tooltip": "Deshace los cambios de IP, DNS, perfil y rutas hechos en esta ventana a los 60 segundos si no los conservas. Funciona aunque NetForge se cierre.",
     "label.extraIpv4Addresses": "DIRECCIONES IPV4 ADICIONALES",
     "message.extraAddressesHelp": "Una por línea, como 10.0.0.51/24. Añade via 10.0.0.1 solo si esa dirección necesita su propia puerta de enlace. Con DHCP, se mantienen junto a la dirección concedida.",
-    "label.profileExtraAddresses": "Direcciones IPv4 adicionales (una por línea, como 10.0.0.51/24)"
+    "label.profileExtraAddresses": "Direcciones IPv4 adicionales (una por línea, como 10.0.0.51/24)",
+    "label.findFreeAddress": "BUSCAR UNA DIRECCIÓN LIBRE",
+    "message.findFreeAddressHelp": "Pregunta a cada dirección de la red de este adaptador quién la tiene, una solicitud ARP cada vez. Deja el rango vacío para toda la subred (hasta 256 direcciones) o escribe uno como 192.168.1.100-150.",
+    "button.findFreeAddress": "Buscar dirección libre",
+    "button.findFreeAddress.running": "Comprobando...",
+    "button.useFreeAddress": "Usarla",
+    "freeScan.needsAddress": "El adaptador seleccionado necesita una dirección IPv4 en la red antes de que NetForge pueda buscar una libre.",
+    "freeScan.checkingFormat": "Comprobando {0} direcciones en {1}, una cada vez...",
+    "freeScan.summaryFormat": "Se comprobaron {0} direcciones en {1} en {2} segundos.",
+    "freeScan.answeredHeader": "En uso (estas respondieron):",
+    "freeScan.gatewayNote": "(puerta de enlace)",
+    "freeScan.noneAnswered": "Ninguna dirección del rango respondió.",
+    "freeScan.suggestionFormat": "Dirección libre sugerida: {0}",
+    "freeScan.allAnswered": "Todas las direcciones del rango respondieron, así que ninguna está libre.",
+    "freeScan.caveat": "Un dispositivo apagado o en suspensión no responde, así que puede tener una dirección que parece libre. Revisa las concesiones y reservas DHCP del router antes de usarla."
   }
 }

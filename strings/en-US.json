@@ -350,6 +350,20 @@
     "timedRevert.tooltip": "Undo IP, DNS, profile and route changes made in this window after 60 seconds unless you keep them. It still runs if NetForge closes.",
     "label.extraIpv4Addresses": "EXTRA IPV4 ADDRESSES",
     "message.extraAddressesHelp": "One per line, like 10.0.0.51/24. Add via 10.0.0.1 only if that address needs its own gateway. With DHCP, these stay on beside the leased address.",
-    "label.profileExtraAddresses": "Extra IPv4 addresses (one per line, like 10.0.0.51/24)"
+    "label.profileExtraAddresses": "Extra IPv4 addresses (one per line, like 10.0.0.51/24)",
+    "label.findFreeAddress": "FIND A FREE ADDRESS",
+    "message.findFreeAddressHelp": "Asks each address on this adapter's network who owns it, one ARP request at a time. Leave the range empty for the whole subnet (up to 256 addresses), or type one like 192.168.1.100-150.",
+    "button.findFreeAddress": "Find Free Address",
+    "button.findFreeAddress.running": "Checking...",
+    "button.useFreeAddress": "Use It",
+    "freeScan.needsAddress": "The selected adapter needs an IPv4 address on the network before NetForge can look for a free one.",
+    "freeScan.checkingFormat": "Checking {0} addresses on {1}, one at a time...",
+    "freeScan.summaryFormat": "Checked {0} addresses on {1} in {2} seconds.",
+    "freeScan.answeredHeader": "In use (these answered):",
+    "freeScan.gatewayNote": "(gateway)",
+    "freeScan.noneAnswered": "No address in the range answered.",
+    "freeScan.suggestionFormat": "Suggested free address: {0}",
+    "freeScan.allAnswered": "Every address in the range answered, so none of them is free.",
+    "freeScan.caveat": "A device that's switched off or asleep doesn't answer, so it can still own an address that looks free. Check the router's DHCP leases and reservations before you use it."
   }
 }

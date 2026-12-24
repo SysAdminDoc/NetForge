@@ -201,6 +201,9 @@ $script:MtrHistory = @{}
 $script:MtrTarget = ""
 $script:MtrCycle = 0
 $script:PortScanRunning = $false
+$script:FreeAddressScanRunning = $false
+$script:FreeAddressSuggestion = ""
+$script:FreeAddressScanDelayMs = 50
 $script:ReachabilityWizardRunning = $false
 $script:PacketCaptureRunning = $false
 $script:PacketCaptureEtlPath = ""
@@ -373,6 +376,10 @@ $script:AccessibilityNames = @{
     chkProfileDisconnectOtherDrives = "Disconnect mapped drives that aren't in this profile"
     txtExtraAddresses = "Extra IPv4 addresses, one per line"
     txtProfileExtraAddresses = "Profile extra IPv4 addresses, one per line"
+    txtFreeAddressRange = "Address range to check for a free address"
+    btnFindFreeAddress = "Find a free address"
+    btnUseFreeAddress = "Use the suggested free address"
+    txtFreeAddressResult = "Free address check results"
     btnSaveProfile = "Save profile"
     btnProfileDiff = "Preview profile differences"
     btnApplyProfile = "Apply selected profile"
@@ -465,7 +472,7 @@ $script:AccessibilityNames = @{
 $script:AccessibilityTabOrder = @(
     "lstAdapters", "cmbUiTheme", "chkCompactMode", "btnRefresh", "btnShowPublicIP", "chkAdvancedAdapters", "btnEnableAdapter", "btnDisableAdapter",
     "txtInterfaceMetric", "chkMetricIPv4", "chkMetricIPv6", "btnApplyMetric", "btnAutoMetric", "btnIPv4FirstMetric", "btnIPv6FirstMetric",
-    "rbDHCP", "rbStatic", "txtIPAddress", "txtSubnet", "txtGateway", "txtPrefix", "txtExtraAddresses", "chkConfigureIPv6Address", "txtIPv6Address", "txtIPv6Prefix", "txtIPv6Gateway", "chkTimedRevert", "btnApplyIP",
+    "rbDHCP", "rbStatic", "txtIPAddress", "txtSubnet", "txtGateway", "txtPrefix", "txtExtraAddresses", "txtFreeAddressRange", "btnFindFreeAddress", "btnUseFreeAddress", "txtFreeAddressResult", "chkConfigureIPv6Address", "txtIPv6Address", "txtIPv6Prefix", "txtIPv6Gateway", "chkTimedRevert", "btnApplyIP",
     "rbDnsDHCP", "rbDnsPreset", "rbDnsCustom", "txtDnsSearch", "cmbDnsCategory", "lstDnsPresets", "btnApplyDns", "btnDnsBenchmark",
     "lstProfiles", "btnNewProfile", "btnDeleteProfile", "btnExportProfileQr", "btnImportProfileQr", "btnChooseProfileStore", "btnUseOneDriveProfileStore", "btnRevertProfileStore", "btnProfileStoreHealth",
     "txtProfileName", "chkProfileAutoApply", "txtProfileMatchSsid", "txtProfileGatewayMac", "btnCaptureProfileMatch", "txtProfileMatchNetworkId", "txtProfilePriority", "chkProfileMatchAll",
@@ -2270,6 +2277,25 @@ function Apply-Localization {
                                     <StackPanel>
                                         <TextBlock Text="One per line, like 10.0.0.51/24. Add via 10.0.0.1 only if that address needs its own gateway. With DHCP, these stay on beside the leased address." FontSize="12" Foreground="{DynamicResource TextSecondaryBrush}" TextWrapping="Wrap" Margin="0,0,0,8"/>
                                         <TextBox x:Name="txtExtraAddresses" Style="{StaticResource ModernTextBox}" Height="64" TextWrapping="Wrap" AcceptsReturn="True" VerticalScrollBarVisibility="Auto"/>
+                                    </StackPanel>
+                                </Border>
+
+                                <TextBlock Text="FIND A FREE ADDRESS" FontSize="11" FontWeight="SemiBold" Foreground="{DynamicResource TextMutedBrush}" Margin="0,0,0,12"/>
+
+                                <Border Background="{DynamicResource BgSecondaryBrush}" CornerRadius="8" BorderBrush="{DynamicResource BorderBrush}" BorderThickness="1" Padding="20" Margin="0,0,0,20">
+                                    <StackPanel>
+                                        <TextBlock Text="Asks each address on this adapter's network who owns it, one ARP request at a time. Leave the range empty for the whole subnet (up to 256 addresses), or type one like 192.168.1.100-150." FontSize="12" Foreground="{DynamicResource TextSecondaryBrush}" TextWrapping="Wrap" Margin="0,0,0,8"/>
+                                        <Grid>
+                                            <Grid.ColumnDefinitions>
+                                                <ColumnDefinition Width="*"/>
+                                                <ColumnDefinition Width="Auto"/>
+                                                <ColumnDefinition Width="Auto"/>
+                                            </Grid.ColumnDefinitions>
+                                            <TextBox x:Name="txtFreeAddressRange" Grid.Column="0" Style="{StaticResource ModernTextBox}" Text=""/>
+                                            <Button x:Name="btnFindFreeAddress" Grid.Column="1" Content="Find Free Address" Style="{StaticResource ModernButton}" Margin="10,0,0,0"/>
+                                            <Button x:Name="btnUseFreeAddress" Grid.Column="2" Content="Use It" Style="{StaticResource ModernButton}" Margin="10,0,0,0" IsEnabled="False"/>
+                                        </Grid>
+                                        <TextBox x:Name="txtFreeAddressResult" Style="{StaticResource ModernTextBox}" Margin="0,10,0,0" MinHeight="64" MaxHeight="220" TextWrapping="Wrap" IsReadOnly="True" VerticalScrollBarVisibility="Auto" FontFamily="Consolas"/>
                                     </StackPanel>
                                 </Border>
 
@@ -17179,6 +17205,204 @@ function ConvertFrom-UInt32IPv4 {
     return ([System.Net.IPAddress]::new($bytes)).ToString()
 }
 
+function Get-FreeAddressScanPlan {
+    param(
+        [string]$RangeText,
+        [string]$LocalAddress,
+        [int]$LocalPrefix,
+        [int]$MaxCount = 256
+    )
+
+    if (-not (Test-ValidIPv4Address -IP $LocalAddress) -or $LocalPrefix -lt 1 -or $LocalPrefix -gt 30) {
+        throw (Get-UiString -Key "freeScan.needsAddress" -DefaultValue "The selected adapter needs an IPv4 address on the network before NetForge can look for a free one.")
+    }
+
+    $localValue = [uint64](ConvertTo-UInt32IPv4 -Address $LocalAddress)
+    $size = [uint64][math]::Pow(2, (32 - $LocalPrefix))
+    $network = [uint64]([math]::Floor([double]($localValue / $size)) * $size)
+    $lowest = $network + 1
+    $highest = $network + $size - 2
+    $networkText = "$(ConvertFrom-UInt32IPv4 -Value ([uint32]$network))/$LocalPrefix"
+
+    # Empty means the whole subnet. A range can end in a full address or only its last number.
+    $text = ([string]$RangeText).Trim()
+    if ([string]::IsNullOrWhiteSpace($text)) {
+        $first = $lowest
+        $last = $highest
+    } elseif ($text -match '^(\d{1,3}(?:\.\d{1,3}){3})(?:\s*-\s*(\d{1,3}(?:\.\d{1,3}){3}|\d{1,3}))?$') {
+        $startText = $Matches[1]
+        $endText = if ($Matches[2]) { $Matches[2] } else { $startText }
+        if ($endText -notmatch '\.') { $endText = ($startText -replace '\d{1,3}$', $endText) }
+        if (-not (Test-ValidIPv4Address -IP $startText) -or -not (Test-ValidIPv4Address -IP $endText)) {
+            throw "The range '$text' has an address that isn't valid."
+        }
+        $first = [uint64](ConvertTo-UInt32IPv4 -Address $startText)
+        $last = [uint64](ConvertTo-UInt32IPv4 -Address $endText)
+        if ($first -gt $last) { $first, $last = $last, $first }
+    } else {
+        throw "Type a range like 192.168.1.100-192.168.1.150 or 192.168.1.100-150, or leave it empty for the whole subnet."
+    }
+
+    # ARP reaches only this adapter's own network.
+    if ($first -lt $lowest -or $last -gt $highest) {
+        throw "The range has to be inside this adapter's network, $networkText."
+    }
+    $count = $last - $first + 1
+    if ($count -gt $MaxCount) {
+        throw "That's $count addresses. Pick a range of $MaxCount or fewer, since each one is asked in turn."
+    }
+
+    $addresses = @()
+    for ($value = $first; $value -le $last; $value++) {
+        $address = ConvertFrom-UInt32IPv4 -Value ([uint32]$value)
+        if ($address -ne $LocalAddress) { $addresses += $address }
+    }
+
+    return [pscustomobject]@{ Addresses = $addresses; Network = $networkText }
+}
+
+function Get-ArpProbeScript {
+    # Runs in a background runspace. -Sender stands in for SendARP in tests.
+    return {
+        param([string[]]$Addresses, [string]$SourceAddress, [int]$DelayMilliseconds, [scriptblock]$Sender)
+
+        if ($null -eq $Sender) {
+            if (-not ('NetForge.ArpProbe' -as [type])) {
+                Add-Type -Namespace NetForge -Name ArpProbe -MemberDefinition '[DllImport("iphlpapi.dll", ExactSpelling = true)] public static extern int SendARP(uint destIp, uint srcIp, byte[] macAddress, ref uint macAddressLength);'
+            }
+            $Sender = {
+                param([string]$Destination, [string]$Source)
+                $macBytes = New-Object byte[] 6
+                $macLength = [uint32]6
+                $destinationValue = [BitConverter]::ToUInt32([System.Net.IPAddress]::Parse($Destination).GetAddressBytes(), 0)
+                $sourceValue = if ($Source) { [BitConverter]::ToUInt32([System.Net.IPAddress]::Parse($Source).GetAddressBytes(), 0) } else { [uint32]0 }
+                $code = [NetForge.ArpProbe]::SendARP($destinationValue, $sourceValue, $macBytes, [ref]$macLength)
+                if ($code -ne 0 -or $macLength -eq 0) { return "" }
+                return (@($macBytes[0..([int]$macLength - 1)] | ForEach-Object { $_.ToString("X2") }) -join "-")
+            }
+        }
+
+        # One ARP request at a time, with a pause between them, so the network isn't flooded.
+        $answered = @()
+        $silent = @()
+        $watch = [System.Diagnostics.Stopwatch]::StartNew()
+        $lastReplyAt = $null
+        for ($index = 0; $index -lt $Addresses.Count; $index++) {
+            # Start-Sleep can wake a few milliseconds early, so wait on the stopwatch.
+            while ($null -ne $lastReplyAt -and ($watch.Elapsed - $lastReplyAt).TotalMilliseconds -lt $DelayMilliseconds) {
+                Start-Sleep -Milliseconds ([math]::Max(1, [int][math]::Ceiling($DelayMilliseconds - ($watch.Elapsed - $lastReplyAt).TotalMilliseconds)))
+            }
+            $macText = [string](& $Sender $Addresses[$index] $SourceAddress)
+            $lastReplyAt = $watch.Elapsed
+            if ($macText) {
+                $answered += [pscustomobject]@{ IPAddress = $Addresses[$index]; MacAddress = $macText }
+            } else {
+                $silent += $Addresses[$index]
+            }
+        }
+
+        return [pscustomobject]@{ Answered = $answered; Silent = $silent; ElapsedMs = [int]$watch.ElapsedMilliseconds }
+    }
+}
+
+function Format-FreeAddressScanResult {
+    param(
+        $Scan,
+        [string]$Network,
+        [string]$Gateway,
+        [string]$Suggestion
+    )
+
+    $answered = @($Scan.Answered | Where-Object { $_ })
+    $checked = $answered.Count + @($Scan.Silent | Where-Object { $_ }).Count
+    $lines = @((Get-UiString -Key "freeScan.summaryFormat" -DefaultValue "Checked {0} addresses on {1} in {2} seconds.") -f $checked, $Network, [math]::Round($Scan.ElapsedMs / 1000, 1))
+    if ($answered.Count -gt 0) {
+        $lines += Get-UiString -Key "freeScan.answeredHeader" -DefaultValue "In use (these answered):"
+        foreach ($device in $answered) {
+            $note = if ($device.IPAddress -eq $Gateway) { "  " + (Get-UiString -Key "freeScan.gatewayNote" -DefaultValue "(gateway)") } else { "" }
+            $lines += "  {0,-15}  {1}{2}" -f $device.IPAddress, $device.MacAddress, $note
+        }
+    } else {
+        $lines += Get-UiString -Key "freeScan.noneAnswered" -DefaultValue "No address in the range answered."
+    }
+    if ($Suggestion) {
+        $lines += (Get-UiString -Key "freeScan.suggestionFormat" -DefaultValue "Suggested free address: {0}") -f $Suggestion
+    } else {
+        $lines += Get-UiString -Key "freeScan.allAnswered" -DefaultValue "Every address in the range answered, so none of them is free."
+    }
+    $lines += Get-UiString -Key "freeScan.caveat" -DefaultValue "A device that's switched off or asleep doesn't answer, so it can still own an address that looks free. Check the router's DHCP leases and reservations before you use it."
+    return ($lines -join "`n")
+}
+
+function Invoke-FreeAddressScan {
+    if ($script:FreeAddressScanRunning) { return }
+
+    $adapter = Get-SelectedAdapter
+    if ($null -eq $adapter) {
+        Show-MessageBox -Message "Please select a network adapter first." -Title "No Adapter Selected" -Icon Warning
+        return
+    }
+
+    $local = Get-NetIPAddress -InterfaceIndex $adapter.ifIndex -AddressFamily IPv4 -ErrorAction SilentlyContinue |
+        Where-Object { $_.IPAddress -notlike "169.254.*" -and $_.AddressState -eq "Preferred" } |
+        Select-Object -First 1
+    $gatewayRoute = Get-NetRoute -InterfaceIndex $adapter.ifIndex -DestinationPrefix "0.0.0.0/0" -ErrorAction SilentlyContinue | Select-Object -First 1
+    $gateway = if ($gatewayRoute) { [string]$gatewayRoute.NextHop } else { "" }
+
+    try {
+        $localAddress = if ($local) { [string]$local.IPAddress } else { "" }
+        $localPrefix = if ($local) { [int]$local.PrefixLength } else { 0 }
+        $plan = Get-FreeAddressScanPlan -RangeText $script:txtFreeAddressRange.Text -LocalAddress $localAddress -LocalPrefix $localPrefix
+    } catch {
+        $script:txtFreeAddressResult.Text = $_.Exception.Message
+        Update-Status $_.Exception.Message -Type Warning
+        return
+    }
+
+    $script:FreeAddressScanRunning = $true
+    $script:FreeAddressSuggestion = ""
+    $script:btnUseFreeAddress.IsEnabled = $false
+    $script:btnFindFreeAddress.IsEnabled = $false
+    $script:btnFindFreeAddress.Content = Get-UiString -Key "button.findFreeAddress.running" -DefaultValue "Checking..."
+    $script:txtFreeAddressResult.Text = (Get-UiString -Key "freeScan.checkingFormat" -DefaultValue "Checking {0} addresses on {1}, one at a time...") -f $plan.Addresses.Count, $plan.Network
+    Write-OperationLog -Action "Free address scan" -Result "Started" -Detail "Adapter=$($adapter.Name); Network=$($plan.Network); Count=$($plan.Addresses.Count)"
+
+    $ps = [PowerShell]::Create()
+    $ps.AddScript((Get-ArpProbeScript)).AddArgument([string[]]$plan.Addresses).AddArgument($localAddress).AddArgument($script:FreeAddressScanDelayMs) | Out-Null
+    # SendARP waits up to about 3 seconds for an address that doesn't answer.
+    Start-BackgroundWork -PowerShell $ps -OnCompleted 'Complete-FreeAddressScan' -TimeoutSeconds (30 + 4 * $plan.Addresses.Count) -State @{ Network = $plan.Network; Gateway = $gateway; Adapter = $adapter.Name }
+}
+
+function Complete-FreeAddressScan {
+    param($Result, [string]$ErrorMessage, [hashtable]$State)
+
+    $script:FreeAddressScanRunning = $false
+    $script:btnFindFreeAddress.IsEnabled = $true
+    $script:btnFindFreeAddress.Content = Get-UiString -Key "button.findFreeAddress" -DefaultValue "Find Free Address"
+
+    if ($ErrorMessage) {
+        $script:txtFreeAddressResult.Text = "Free address scan failed: $ErrorMessage"
+        Write-OperationLog -Action "Free address scan" -Result "Failed" -Detail $ErrorMessage
+        Update-Status "Free address scan failed: $ErrorMessage" -Type Error
+        return
+    }
+
+    $scan = @($Result)[0]
+    $suggestion = [string](@($scan.Silent | Where-Object { $_ -and $_ -ne $State.Gateway }) | Select-Object -First 1)
+    $script:FreeAddressSuggestion = $suggestion
+    $script:btnUseFreeAddress.IsEnabled = -not [string]::IsNullOrWhiteSpace($suggestion)
+    $script:txtFreeAddressResult.Text = Format-FreeAddressScanResult -Scan $scan -Network $State.Network -Gateway $State.Gateway -Suggestion $suggestion
+    Write-OperationLog -Action "Free address scan" -Result "Succeeded" -Detail "Adapter=$($State.Adapter); Answered=$(@($scan.Answered).Count); Suggested=$suggestion"
+    $message = if ($suggestion) { (Get-UiString -Key "freeScan.suggestionFormat" -DefaultValue "Suggested free address: {0}") -f $suggestion } else { Get-UiString -Key "freeScan.allAnswered" -DefaultValue "Every address in the range answered, so none of them is free." }
+    Update-Status $message -Type $(if ($suggestion) { "Success" } else { "Warning" })
+}
+
+function Use-FreeAddressSuggestion {
+    if ([string]::IsNullOrWhiteSpace($script:FreeAddressSuggestion)) { return }
+    $script:rbStatic.IsChecked = $true
+    $script:txtIPAddress.Text = $script:FreeAddressSuggestion
+}
+
 function Get-PortScanTargetList {
     param([string]$Target)
 
@@ -19353,6 +19577,8 @@ $btnPing.Add_Click({ Invoke-Ping })
 $btnTraceroute.Add_Click({ Invoke-Traceroute })
 $btnMtrTrace.Add_Click({ Toggle-MtrTrace })
 $btnPortScan.Add_Click({ Invoke-PortScan })
+$btnFindFreeAddress.Add_Click({ Invoke-FreeAddressScan })
+$btnUseFreeAddress.Add_Click({ Use-FreeAddressSuggestion })
 $btnReachabilityWizard.Add_Click({ Invoke-ReachabilityWizard })
 $btnPacketCapture.Add_Click({ Toggle-PacketCapture })
 $btnOpenCaptureFolder.Add_Click({ Open-PacketCaptureFolder })
