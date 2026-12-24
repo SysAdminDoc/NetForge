@@ -99,6 +99,11 @@ $script:LogsPath = Join-Path $script:ConfigPath "Logs"
 $script:SettingsFile = Join-Path $script:ConfigPath "settings.json"
 $script:ScriptRoot = if ($PSScriptRoot) { $PSScriptRoot } elseif ($MyInvocation.MyCommand.Path) { Split-Path -Parent $MyInvocation.MyCommand.Path } else { (Get-Location).Path }
 $script:LibraryPath = Join-Path $script:ScriptRoot "lib"
+# SHA256 of each bundled library; lib\dependencies.json lists the same values.
+$script:BundledLibraryHashes = @{
+    "QRCoder.dll" = "ebe6fe6faa6a639751eb4bf732cc1c2c625b84afe7dff30677225c45088a4ffe"
+    "zxing.dll" = "643a5a3db0ae02998b507beb82dbc362a2d5593b429963db17eb78089aabb95a"
+}
 $script:DnsCatalogPath = Join-Path $script:ScriptRoot "dns-providers.json"
 $script:DnsCatalogHashPath = "$script:DnsCatalogPath.sha256"
 $script:DnsCatalogStatus = "Embedded DNS preset defaults"
@@ -10959,6 +10964,27 @@ function Write-ProfileFileAtomic {
     }
 }
 
+function Get-VerifiedLibraryPath {
+    param([Parameter(Mandatory = $true)][string]$FileName)
+
+    $path = Join-Path $script:LibraryPath $FileName
+    if (-not (Test-Path -LiteralPath $path -PathType Leaf)) {
+        throw "$FileName was not found in $script:LibraryPath."
+    }
+
+    $expected = [string]$script:BundledLibraryHashes[$FileName]
+    if ([string]::IsNullOrWhiteSpace($expected)) {
+        throw "$FileName has no pinned SHA256 in this NetForge build, so it wasn't loaded."
+    }
+
+    $actual = Get-FileSha256 -Path $path
+    if ($actual -ne $expected.ToLowerInvariant()) {
+        throw "$FileName doesn't match the file this NetForge build ships with, so it wasn't loaded. Reinstall NetForge from the release zip."
+    }
+
+    return $path
+}
+
 function Import-NetForgeQrAssembly {
     param(
         [switch]$Encoder,
@@ -10966,19 +10992,11 @@ function Import-NetForgeQrAssembly {
     )
 
     if ($Encoder -and -not [type]::GetType("QRCoder.QRCodeGenerator, QRCoder", $false)) {
-        $encoderPath = Join-Path $script:LibraryPath "QRCoder.dll"
-        if (-not (Test-Path -LiteralPath $encoderPath)) {
-            throw "QRCoder.dll was not found in $script:LibraryPath."
-        }
-        Add-Type -Path $encoderPath
+        Add-Type -Path (Get-VerifiedLibraryPath -FileName "QRCoder.dll")
     }
 
     if ($Decoder -and -not [type]::GetType("ZXing.BarcodeReader, zxing", $false)) {
-        $decoderPath = Join-Path $script:LibraryPath "zxing.dll"
-        if (-not (Test-Path -LiteralPath $decoderPath)) {
-            throw "zxing.dll was not found in $script:LibraryPath."
-        }
-        Add-Type -Path $decoderPath
+        Add-Type -Path (Get-VerifiedLibraryPath -FileName "zxing.dll")
     }
 }
 

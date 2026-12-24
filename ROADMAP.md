@@ -107,13 +107,6 @@ From the 2026-12-23 research pass. Findings, labels and sources are in RESEARCH.
   Acceptance: With the feature on, NetForge finds the signed-in user's existing profiles, or shows one message that explains where they are. Proxy and drive settings either reach the signed-in user or are disabled with a reason.
   Complexity: M
 
-- [ ] P2 — Update the bundled QR library and pin dependencies
-  Why: QRCoder is three releases behind, its project moved, and the manifest has no hashes to check the DLLs against.
-  Evidence: `lib/dependencies.json`; https://github.com/Shane32/QRCoder/releases (v1.10.0, 2026-12-19) and https://github.com/Shane32/QRCoder/pull/728; https://github.com/pester/Pester/releases (6.3.0); `tools/Test-NetForge.ps1:167`
-  Touches: `lib/QRCoder.dll`, `lib/dependencies.json`, the DLL loading code, `tools/Test-NetForge.ps1`.
-  Acceptance: The manifest has a SHA256 for each DLL and NetForge won't load a file that doesn't match. A QR code made by v1.58.1 still imports. The test script names the Pester major version it was tested with.
-  Complexity: S
-
 - [ ] P2 — Move blocking network calls off the UI thread
   Why: The window freezes during lease renewals, resets, lookups and DNS preview checks.
   Evidence: `Invoke-DnsApplyHealthPreview` (8472) tries up to 4 servers at 900 ms each on the UI thread. `Get-CurrentNetworkSignature` (12008) pings for up to 500 ms there.

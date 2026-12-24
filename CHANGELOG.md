@@ -53,6 +53,8 @@ All notable changes to NetForge will be documented in this file.
 - Security: The DoQ proxy needs the full path to dnsproxy.exe, with a Browse button to pick it. NetForge used to run whatever file of that name came first on PATH, with administrator rights.
 - Security: NetForge shows a dnsproxy file's signer and SHA256 before it runs that file for the first time, and warns about versions older than 0.83.1.
 - Added: NetForge keeps the newest 5 packet captures and deletes older ones when a new capture starts. You can change the number, see how much space they take and open the folder.
+- Security: NetForge checks the SHA256 of its bundled QR libraries before loading them and refuses a file that doesn't match.
+- Changed: The bundled QR code library is now QRCoder 1.10.0 from its new home. QR codes made by earlier versions still import.
 
 ## [v1.58.1] - 2026-09-28
 

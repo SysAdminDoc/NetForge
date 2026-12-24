@@ -4309,3 +4309,40 @@ Describe 'Accessibility metadata' {
         $source | Should -Match 'AccessibilityTabOrder'
     }
 }
+
+Describe 'Bundled library hash check' {
+    BeforeAll {
+        Import-NetForgeFunction -Name @('Get-FileSha256', 'Get-VerifiedLibraryPath', 'Import-NetForgeQrAssembly')
+        $script:RealLibraryPath = Join-Path (Split-Path -Parent $PSScriptRoot) 'lib'
+        $manifest = Get-Content -Raw -LiteralPath (Join-Path $script:RealLibraryPath 'dependencies.json') | ConvertFrom-Json
+        $script:BundledLibraryHashes = @{}
+        foreach ($dependency in $manifest.Dependencies) { $script:BundledLibraryHashes[$dependency.FileName] = $dependency.Sha256 }
+    }
+
+    It 'refuses a library file that does not match its pinned hash' {
+        $folder = Join-Path $TestDrive 'lib'
+        New-Item -ItemType Directory -Path $folder | Out-Null
+        [System.IO.File]::WriteAllBytes((Join-Path $folder 'QRCoder.dll'), [byte[]](1, 2, 3))
+        $script:LibraryPath = $folder
+
+        { Get-VerifiedLibraryPath -FileName 'QRCoder.dll' } | Should -Throw '*does*match*'
+    }
+
+    It 'loads the bundled libraries and decodes a QR code the new encoder made' {
+        $script:LibraryPath = $script:RealLibraryPath
+        Import-NetForgeQrAssembly -Encoder -Decoder
+        Add-Type -AssemblyName System.Drawing
+
+        $generator = New-Object QRCoder.QRCodeGenerator
+        $qrData = $generator.CreateQrCode('NETFORGE-PROFILE-V1:test', [QRCoder.QRCodeGenerator+ECCLevel]::Q)
+        $bytes = (New-Object QRCoder.PngByteQRCode -ArgumentList $qrData).GetGraphic(16)
+        $stream = New-Object System.IO.MemoryStream (, $bytes)
+        $bitmap = [System.Drawing.Bitmap]::FromStream($stream)
+        try {
+            (New-Object ZXing.BarcodeReader).Decode($bitmap).Text | Should -Be 'NETFORGE-PROFILE-V1:test'
+        } finally {
+            $bitmap.Dispose()
+            $stream.Dispose()
+        }
+    }
+}

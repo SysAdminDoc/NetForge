@@ -164,7 +164,8 @@ if ($analysis.Count -gt 0) {
 }
 
 if (-not $SkipPester) {
-    Import-Module Pester -MinimumVersion 5.0 -Force
+    # Tested with Pester 5 (5.9.1). Pester 6 changed defaults, so stay on major version 5.
+    Import-Module Pester -MinimumVersion 5.0 -MaximumVersion 5.99.99 -Force
     $pesterResult = Invoke-Pester -Path (Join-Path $repoRoot 'tests') -CI -PassThru
     if ($pesterResult.FailedCount -gt 0) {
         throw "Pester failed with $($pesterResult.FailedCount) failing test(s)."

@@ -1,15 +1,16 @@
 {
   "SchemaVersion": 1,
-  "UpdatedAt": "2026-07-01",
+  "UpdatedAt": "2026-12-24",
   "Dependencies": [
     {
       "Name": "QRCoder",
       "FileName": "QRCoder.dll",
-      "Version": "1.8.0.0",
+      "Version": "1.10.0.0",
       "License": "MIT",
       "LicenseFile": "QRCoder-LICENSE.txt",
-      "SourceUrl": "https://github.com/codebude/QRCoder",
-      "NuGetId": "QRCoder"
+      "SourceUrl": "https://github.com/Shane32/QRCoder",
+      "NuGetId": "QRCoder",
+      "Sha256": "ebe6fe6faa6a639751eb4bf732cc1c2c625b84afe7dff30677225c45088a4ffe"
     },
     {
       "Name": "ZXing.Net",
@@ -18,7 +19,8 @@
       "License": "Apache-2.0",
       "LicenseFile": "ZXing.Net-LICENSE.txt",
       "SourceUrl": "https://github.com/micjahn/ZXing.Net",
-      "NuGetId": "ZXing.Net"
+      "NuGetId": "ZXing.Net",
+      "Sha256": "643a5a3db0ae02998b507beb82dbc362a2d5593b429963db17eb78089aabb95a"
     }
   ]
 }
