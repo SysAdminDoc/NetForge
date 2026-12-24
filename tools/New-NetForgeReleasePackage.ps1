@@ -1,5 +1,5 @@
 param(
-    [string]$OutputDirectory = (Join-Path (Split-Path -Parent $PSScriptRoot) 'dist'),
+    [string]$OutputDirectory = "",
     [string]$CertificateThumbprint = "",
     [string]$TimestampServer = "http://timestamp.digicert.com",
     [switch]$SkipSigning
@@ -7,7 +7,12 @@ param(
 
 $ErrorActionPreference = 'Stop'
 
+# Windows PowerShell 5.1 leaves $PSScriptRoot empty in param() defaults under -File.
 $repoRoot = Split-Path -Parent $PSScriptRoot
+if ([string]::IsNullOrWhiteSpace($OutputDirectory)) {
+    $OutputDirectory = Join-Path $repoRoot 'dist'
+}
+$OutputDirectory = [System.IO.Path]::GetFullPath([System.IO.Path]::Combine((Get-Location).ProviderPath, $OutputDirectory))
 . (Join-Path $PSScriptRoot 'DnsCatalogTools.ps1')
 $metadataPath = Join-Path $repoRoot 'version.json'
 if (-not (Test-Path -LiteralPath $metadataPath)) {
