@@ -222,8 +222,8 @@ $script:WifiInterfaceName = $null
 $script:DiagOutputRun = 0
 $script:DiagOutputFooter = ""
 $script:DohUdpFallbackChoice = $null
-$script:CachedWlanInterfaceOutput = $null
-$script:CachedWlanInterfaceOutputTimestamp = [datetime]::MinValue
+$script:CachedWlanInterfaceState = $null
+$script:CachedWlanInterfaceStateTimestamp = [datetime]::MinValue
 $script:WlanInterfaceCacheTtlSec = 60
 $script:ConnectionStatusRefreshRunning = $false
 $script:ConnectionStatusRefreshPending = $false
@@ -6355,90 +6355,674 @@ function Update-AdapterDetails {
 # ============================================================================
 # CONNECTION STATUS FUNCTIONS
 # ============================================================================
-function Set-CachedWlanInterfaceOutput {
-    param([string]$Output)
+# Native WLAN API reader. netsh prints translated labels, so its text can't be parsed on other display
+# languages, and it guesses the band. Compiling takes a few seconds, so the background workers load it.
+$script:WlanApiSource = @'
+using System;
+using System.Collections.Generic;
+using System.Runtime.InteropServices;
+using System.Text;
+using System.Threading;
 
-    if ([string]::IsNullOrWhiteSpace($Output)) { return }
-    $script:CachedWlanInterfaceOutput = $Output
-    $script:CachedWlanInterfaceOutputTimestamp = Get-Date
-}
-
-function Get-CachedWlanInterfaceOutput {
-    param(
-        [int]$MaxAgeSec = $script:WlanInterfaceCacheTtlSec,
-        [switch]$CacheOnly
-    )
-
-    $now = Get-Date
-    if (-not [string]::IsNullOrWhiteSpace($script:CachedWlanInterfaceOutput) -and
-        ($now - $script:CachedWlanInterfaceOutputTimestamp).TotalSeconds -lt $MaxAgeSec) {
-        return $script:CachedWlanInterfaceOutput
+namespace NetForge
+{
+    public class WlanConnectionRecord
+    {
+        public Guid InterfaceGuid;
+        public string Description = "";
+        public int State;
+        public int ConnectionError;
+        public string ProfileName = "";
+        public string Ssid = "";
+        public string Bssid = "";
+        public int PhyType;
+        public uint SignalQuality;
+        public uint RxRateKbps;
+        public uint TxRateKbps;
+        public bool SecurityEnabled;
+        public int AuthAlgorithm;
+        public int CipherAlgorithm;
+        public uint ChannelNumber;
+        public uint CenterFrequencyKhz;
+        public int Rssi;
     }
 
-    if ($CacheOnly) { return $null }
+    public class WlanNetworkRecord
+    {
+        public string Ssid = "";
+        public string ProfileName = "";
+        public int BssType;
+        public uint NumberOfBssids;
+        public bool Connectable;
+        public int[] PhyTypes = new int[0];
+        public uint SignalQuality;
+        public bool SecurityEnabled;
+        public int AuthAlgorithm;
+        public int CipherAlgorithm;
+        public uint Flags;
+    }
 
-    try {
-        $output = netsh wlan show interfaces 2>&1 | Out-String
-        if ($LASTEXITCODE -eq 0 -and -not [string]::IsNullOrWhiteSpace($output)) {
-            Set-CachedWlanInterfaceOutput -Output $output
+    public class WlanBssRecord
+    {
+        public string Ssid = "";
+        public string Bssid = "";
+        public int BssType;
+        public int PhyType;
+        public int Rssi;
+        public uint LinkQuality;
+        public uint CenterFrequencyKhz;
+    }
+
+    public class WlanScanRecord
+    {
+        public Guid InterfaceGuid;
+        public string Description = "";
+        public int State;
+        public int ScanError;
+        public int NetworkError;
+        public int BssError;
+        public WlanNetworkRecord[] Networks = new WlanNetworkRecord[0];
+        public WlanBssRecord[] BssEntries = new WlanBssRecord[0];
+    }
+
+    public class WlanResult
+    {
+        public int Error;
+        public WlanConnectionRecord[] Interfaces = new WlanConnectionRecord[0];
+        public WlanScanRecord[] Scans = new WlanScanRecord[0];
+    }
+
+    public static class Wlan
+    {
+        [DllImport("wlanapi.dll")]
+        static extern uint WlanOpenHandle(uint dwClientVersion, IntPtr pReserved, out uint pdwNegotiatedVersion, out IntPtr phClientHandle);
+        [DllImport("wlanapi.dll")]
+        static extern uint WlanCloseHandle(IntPtr hClientHandle, IntPtr pReserved);
+        [DllImport("wlanapi.dll")]
+        static extern uint WlanEnumInterfaces(IntPtr hClientHandle, IntPtr pReserved, out IntPtr ppInterfaceList);
+        [DllImport("wlanapi.dll")]
+        static extern uint WlanQueryInterface(IntPtr hClientHandle, ref Guid pInterfaceGuid, int OpCode, IntPtr pReserved, out uint pdwDataSize, out IntPtr ppData, out int pWlanOpcodeValueType);
+        [DllImport("wlanapi.dll")]
+        static extern uint WlanGetAvailableNetworkList(IntPtr hClientHandle, ref Guid pInterfaceGuid, uint dwFlags, IntPtr pReserved, out IntPtr ppAvailableNetworkList);
+        [DllImport("wlanapi.dll")]
+        static extern uint WlanGetNetworkBssList(IntPtr hClientHandle, ref Guid pInterfaceGuid, IntPtr pDot11Ssid, int dot11BssType, bool bSecurityEnabled, IntPtr pReserved, out IntPtr ppWlanBssList);
+        [DllImport("wlanapi.dll")]
+        static extern uint WlanScan(IntPtr hClientHandle, ref Guid pInterfaceGuid, IntPtr pDot11Ssid, IntPtr pIeData, IntPtr pReserved);
+        [DllImport("wlanapi.dll")]
+        static extern void WlanFreeMemory(IntPtr pMemory);
+
+        // Offsets follow wlanapi.h: WLAN_INTERFACE_INFO is 532 bytes, WLAN_AVAILABLE_NETWORK 628, WLAN_BSS_ENTRY 360.
+        const int NameBytes = 512;
+        const int InterfaceInfoSize = 532;
+        const int AvailableNetworkSize = 628;
+        const int BssEntrySize = 360;
+        const int OpcodeCurrentConnection = 7;
+        const int OpcodeChannelNumber = 8;
+        const int OpcodeRealtimeConnectionQuality = 19;
+
+        class InterfaceInfo
+        {
+            public Guid Guid;
+            public string Description;
+            public int State;
         }
-        return $output
+
+        static string ReadSsid(IntPtr p)
+        {
+            int length = Marshal.ReadInt32(p);
+            if (length <= 0) { return ""; }
+            if (length > 32) { length = 32; }
+            byte[] bytes = new byte[length];
+            Marshal.Copy(IntPtr.Add(p, 4), bytes, 0, length);
+            return Encoding.UTF8.GetString(bytes);
+        }
+
+        static string ReadMac(IntPtr p)
+        {
+            byte[] bytes = new byte[6];
+            Marshal.Copy(p, bytes, 0, 6);
+            return BitConverter.ToString(bytes).Replace('-', ':').ToLowerInvariant();
+        }
+
+        static List<InterfaceInfo> EnumInterfaces(IntPtr handle, out uint error)
+        {
+            List<InterfaceInfo> list = new List<InterfaceInfo>();
+            IntPtr data;
+            error = WlanEnumInterfaces(handle, IntPtr.Zero, out data);
+            if (error != 0) { return list; }
+            try
+            {
+                int count = Marshal.ReadInt32(data);
+                for (int i = 0; i < count; i++)
+                {
+                    IntPtr entry = IntPtr.Add(data, 8 + i * InterfaceInfoSize);
+                    byte[] guidBytes = new byte[16];
+                    Marshal.Copy(entry, guidBytes, 0, 16);
+                    InterfaceInfo info = new InterfaceInfo();
+                    info.Guid = new Guid(guidBytes);
+                    info.Description = Marshal.PtrToStringUni(IntPtr.Add(entry, 16)) ?? "";
+                    info.State = Marshal.ReadInt32(entry, 16 + NameBytes);
+                    list.Add(info);
+                }
+            }
+            finally
+            {
+                WlanFreeMemory(data);
+            }
+            return list;
+        }
+
+        static List<WlanBssRecord> ReadBssList(IntPtr handle, Guid interfaceGuid, out uint error)
+        {
+            List<WlanBssRecord> list = new List<WlanBssRecord>();
+            IntPtr data;
+            error = WlanGetNetworkBssList(handle, ref interfaceGuid, IntPtr.Zero, 3, false, IntPtr.Zero, out data);
+            if (error != 0) { return list; }
+            try
+            {
+                int count = Marshal.ReadInt32(data, 4);
+                for (int i = 0; i < count; i++)
+                {
+                    IntPtr entry = IntPtr.Add(data, 8 + i * BssEntrySize);
+                    WlanBssRecord record = new WlanBssRecord();
+                    record.Ssid = ReadSsid(entry);
+                    record.Bssid = ReadMac(IntPtr.Add(entry, 40));
+                    record.BssType = Marshal.ReadInt32(entry, 48);
+                    record.PhyType = Marshal.ReadInt32(entry, 52);
+                    record.Rssi = Marshal.ReadInt32(entry, 56);
+                    record.LinkQuality = (uint)Marshal.ReadInt32(entry, 60);
+                    record.CenterFrequencyKhz = (uint)Marshal.ReadInt32(entry, 92);
+                    list.Add(record);
+                }
+            }
+            finally
+            {
+                WlanFreeMemory(data);
+            }
+            return list;
+        }
+
+        static List<WlanNetworkRecord> ReadNetworkList(IntPtr handle, Guid interfaceGuid, out uint error)
+        {
+            List<WlanNetworkRecord> list = new List<WlanNetworkRecord>();
+            IntPtr data;
+            error = WlanGetAvailableNetworkList(handle, ref interfaceGuid, 0, IntPtr.Zero, out data);
+            if (error != 0) { return list; }
+            try
+            {
+                int count = Marshal.ReadInt32(data);
+                for (int i = 0; i < count; i++)
+                {
+                    IntPtr entry = IntPtr.Add(data, 8 + i * AvailableNetworkSize);
+                    WlanNetworkRecord record = new WlanNetworkRecord();
+                    record.ProfileName = Marshal.PtrToStringUni(entry) ?? "";
+                    record.Ssid = ReadSsid(IntPtr.Add(entry, NameBytes));
+                    record.BssType = Marshal.ReadInt32(entry, 548);
+                    record.NumberOfBssids = (uint)Marshal.ReadInt32(entry, 552);
+                    record.Connectable = Marshal.ReadInt32(entry, 556) != 0;
+                    int phyCount = Math.Min(Math.Max(Marshal.ReadInt32(entry, 564), 0), 8);
+                    record.PhyTypes = new int[phyCount];
+                    for (int k = 0; k < phyCount; k++) { record.PhyTypes[k] = Marshal.ReadInt32(entry, 568 + 4 * k); }
+                    record.SignalQuality = (uint)Marshal.ReadInt32(entry, 604);
+                    record.SecurityEnabled = Marshal.ReadInt32(entry, 608) != 0;
+                    record.AuthAlgorithm = Marshal.ReadInt32(entry, 612);
+                    record.CipherAlgorithm = Marshal.ReadInt32(entry, 616);
+                    record.Flags = (uint)Marshal.ReadInt32(entry, 620);
+                    list.Add(record);
+                }
+            }
+            finally
+            {
+                WlanFreeMemory(data);
+            }
+            return list;
+        }
+
+        static void ReadConnection(IntPtr handle, WlanConnectionRecord row)
+        {
+            Guid interfaceGuid = row.InterfaceGuid;
+            uint size;
+            IntPtr data;
+            int valueType;
+
+            uint error = WlanQueryInterface(handle, ref interfaceGuid, OpcodeCurrentConnection, IntPtr.Zero, out size, out data, out valueType);
+            row.ConnectionError = (int)error;
+            if (error == 0)
+            {
+                try
+                {
+                    row.ProfileName = Marshal.PtrToStringUni(IntPtr.Add(data, 8)) ?? "";
+                    row.Ssid = ReadSsid(IntPtr.Add(data, 520));
+                    row.Bssid = ReadMac(IntPtr.Add(data, 560));
+                    row.PhyType = Marshal.ReadInt32(data, 568);
+                    row.SignalQuality = (uint)Marshal.ReadInt32(data, 576);
+                    row.RxRateKbps = (uint)Marshal.ReadInt32(data, 580);
+                    row.TxRateKbps = (uint)Marshal.ReadInt32(data, 584);
+                    row.SecurityEnabled = Marshal.ReadInt32(data, 588) != 0;
+                    row.AuthAlgorithm = Marshal.ReadInt32(data, 596);
+                    row.CipherAlgorithm = Marshal.ReadInt32(data, 600);
+                }
+                finally
+                {
+                    WlanFreeMemory(data);
+                }
+            }
+
+            if (WlanQueryInterface(handle, ref interfaceGuid, OpcodeChannelNumber, IntPtr.Zero, out size, out data, out valueType) == 0)
+            {
+                try { row.ChannelNumber = (uint)Marshal.ReadInt32(data); } finally { WlanFreeMemory(data); }
+            }
+
+            // Windows 11 24H2 and later report the center frequency of each link here, Wi-Fi 7 multi-link included.
+            if (WlanQueryInterface(handle, ref interfaceGuid, OpcodeRealtimeConnectionQuality, IntPtr.Zero, out size, out data, out valueType) == 0)
+            {
+                try
+                {
+                    if (size >= 40 && Marshal.ReadInt32(data, 20) > 0)
+                    {
+                        row.CenterFrequencyKhz = (uint)Marshal.ReadInt32(data, 28) * 1000;
+                        row.Rssi = Marshal.ReadInt32(data, 36);
+                    }
+                }
+                finally
+                {
+                    WlanFreeMemory(data);
+                }
+            }
+
+            if (row.CenterFrequencyKhz == 0 && row.Bssid.Length > 0)
+            {
+                uint bssError;
+                foreach (WlanBssRecord bss in ReadBssList(handle, interfaceGuid, out bssError))
+                {
+                    if (bss.Bssid == row.Bssid)
+                    {
+                        row.CenterFrequencyKhz = bss.CenterFrequencyKhz;
+                        if (row.Rssi == 0) { row.Rssi = bss.Rssi; }
+                        break;
+                    }
+                }
+            }
+        }
+
+        public static WlanResult GetConnections()
+        {
+            WlanResult result = new WlanResult();
+            IntPtr handle;
+            uint version;
+            uint error = WlanOpenHandle(2, IntPtr.Zero, out version, out handle);
+            if (error != 0)
+            {
+                result.Error = (int)error;
+                return result;
+            }
+
+            List<WlanConnectionRecord> rows = new List<WlanConnectionRecord>();
+            try
+            {
+                uint enumError;
+                foreach (InterfaceInfo info in EnumInterfaces(handle, out enumError))
+                {
+                    WlanConnectionRecord row = new WlanConnectionRecord();
+                    row.InterfaceGuid = info.Guid;
+                    row.Description = info.Description;
+                    row.State = info.State;
+                    if (info.State == 1) { ReadConnection(handle, row); }
+                    rows.Add(row);
+                }
+                result.Error = (int)enumError;
+            }
+            finally
+            {
+                WlanCloseHandle(handle, IntPtr.Zero);
+            }
+            result.Interfaces = rows.ToArray();
+            return result;
+        }
+
+        public static WlanResult Scan(int waitMilliseconds)
+        {
+            WlanResult result = new WlanResult();
+            IntPtr handle;
+            uint version;
+            uint error = WlanOpenHandle(2, IntPtr.Zero, out version, out handle);
+            if (error != 0)
+            {
+                result.Error = (int)error;
+                return result;
+            }
+
+            List<WlanScanRecord> scans = new List<WlanScanRecord>();
+            try
+            {
+                uint enumError;
+                List<InterfaceInfo> interfaces = EnumInterfaces(handle, out enumError);
+                result.Error = (int)enumError;
+                bool started = false;
+                foreach (InterfaceInfo info in interfaces)
+                {
+                    WlanScanRecord scan = new WlanScanRecord();
+                    scan.InterfaceGuid = info.Guid;
+                    scan.Description = info.Description;
+                    scan.State = info.State;
+                    Guid interfaceGuid = info.Guid;
+                    scan.ScanError = (int)WlanScan(handle, ref interfaceGuid, IntPtr.Zero, IntPtr.Zero, IntPtr.Zero);
+                    if (scan.ScanError == 0) { started = true; }
+                    scans.Add(scan);
+                }
+
+                // Windows finishes a scan within about four seconds.
+                if (started && waitMilliseconds > 0) { Thread.Sleep(waitMilliseconds); }
+
+                foreach (WlanScanRecord scan in scans)
+                {
+                    uint networkError;
+                    uint bssError;
+                    scan.Networks = ReadNetworkList(handle, scan.InterfaceGuid, out networkError).ToArray();
+                    scan.BssEntries = ReadBssList(handle, scan.InterfaceGuid, out bssError).ToArray();
+                    scan.NetworkError = (int)networkError;
+                    scan.BssError = (int)bssError;
+                }
+            }
+            finally
+            {
+                WlanCloseHandle(handle, IntPtr.Zero);
+            }
+            result.Scans = scans.ToArray();
+            return result;
+        }
+    }
+}
+'@
+
+function Import-WlanApiType {
+    if ("NetForge.Wlan" -as [type]) { return }
+    Add-Type -TypeDefinition $script:WlanApiSource -Language CSharp -ErrorAction Stop
+}
+
+function Get-WlanFrequencyInfo {
+    param([double]$FrequencyKhz)
+
+    $mhz = [int][math]::Round($FrequencyKhz / 1000)
+    $band = "--"
+    $channel = 0
+    if ($mhz -ge 2401 -and $mhz -le 2495) {
+        $band = "2.4 GHz"
+        $channel = if ($mhz -eq 2484) { 14 } else { [int](($mhz - 2407) / 5) }
+    } elseif ($mhz -ge 4900 -and $mhz -lt 5925) {
+        $band = "5 GHz"
+        $channel = if ($mhz -lt 5000) { [int](($mhz - 4000) / 5) } else { [int](($mhz - 5000) / 5) }
+    } elseif ($mhz -ge 5925 -and $mhz -le 7125) {
+        $band = "6 GHz"
+        $channel = if ($mhz -eq 5935) { 2 } else { [int](($mhz - 5950) / 5) }
+    } elseif ($mhz -ge 57000 -and $mhz -le 71000) {
+        $band = "60 GHz"
+        $channel = [int](($mhz - 56160) / 2160)
+    }
+
+    return [pscustomobject]@{ Band = $band; Channel = $channel }
+}
+
+function Get-WlanPhyTypeName {
+    param([long]$PhyType)
+
+    # DOT11_PHY_TYPE in windot11.h.
+    $names = @{ 1 = "FHSS"; 2 = "DSSS"; 3 = "IR"; 4 = "802.11a"; 5 = "802.11b"; 6 = "802.11g"; 7 = "802.11n"; 8 = "802.11ac"; 9 = "802.11ad"; 10 = "802.11ax"; 11 = "802.11be"; 12 = "802.11bn" }
+    if ($PhyType -ge 0 -and $PhyType -le 64 -and $names.ContainsKey([int]$PhyType)) { return $names[[int]$PhyType] }
+    return "--"
+}
+
+function Get-WlanAuthenticationName {
+    param([long]$Algorithm)
+
+    # DOT11_AUTH_ALGORITHM in wlantypes.h, named the way Windows Settings shows them.
+    $names = @{ 1 = "Open"; 2 = "Shared"; 3 = "WPA-Enterprise"; 4 = "WPA-Personal"; 5 = "WPA-None"; 6 = "WPA2-Enterprise"; 7 = "WPA2-Personal"; 8 = "WPA3-Enterprise 192-bit"; 9 = "WPA3-Personal"; 10 = "OWE"; 11 = "WPA3-Enterprise"; 12 = "PQC 802.1X" }
+    if ($Algorithm -ge 0 -and $Algorithm -le 64 -and $names.ContainsKey([int]$Algorithm)) { return $names[[int]$Algorithm] }
+    return "--"
+}
+
+function Get-WlanCipherName {
+    param([long]$Algorithm)
+
+    # DOT11_CIPHER_ALGORITHM in wlantypes.h.
+    $names = @{ 0 = "None"; 1 = "WEP"; 2 = "TKIP"; 4 = "CCMP"; 5 = "WEP"; 6 = "BIP"; 8 = "GCMP"; 9 = "GCMP-256"; 10 = "CCMP-256"; 256 = "Group"; 257 = "WEP" }
+    if ($Algorithm -ge 0 -and $Algorithm -le 512 -and $names.ContainsKey([int]$Algorithm)) { return $names[[int]$Algorithm] }
+    return "--"
+}
+
+function ConvertFrom-WlanConnectionRecord {
+    param($Record)
+
+    $row = [ordered]@{
+        InterfaceGuid = ""
+        Description = ""
+        Connected = $false
+        LocationDenied = $false
+        SSID = "--"
+        Bssid = ""
+        Signal = "--"
+        Channel = "--"
+        Band = "--"
+        Authentication = "--"
+        Encryption = "--"
+        RadioType = "--"
+        Speed = "--"
+    }
+
+    if ($null -ne $Record) {
+        $guid = [guid]::Empty
+        if ([guid]::TryParse([string]$Record.InterfaceGuid, [ref]$guid)) { $row.InterfaceGuid = $guid.ToString("B").ToUpperInvariant() }
+        $row.Description = [string]$Record.Description
+        # Error 5 means Windows location access is off for this app.
+        $row.LocationDenied = ([int]$Record.ConnectionError -eq 5)
+
+        if ([int]$Record.State -eq 1 -and [int]$Record.ConnectionError -eq 0) {
+            $row.Connected = $true
+            if (-not [string]::IsNullOrEmpty([string]$Record.Ssid)) { $row.SSID = [string]$Record.Ssid }
+            $row.Bssid = [string]$Record.Bssid
+            $row.Signal = "$([int]$Record.SignalQuality)%"
+
+            $frequency = Get-WlanFrequencyInfo -FrequencyKhz ([double]$Record.CenterFrequencyKhz)
+            if ($frequency.Channel -gt 0) {
+                $row.Channel = [string]$frequency.Channel
+                $row.Band = $frequency.Band
+            } elseif ([int]$Record.ChannelNumber -gt 0) {
+                $row.Channel = [string]$Record.ChannelNumber
+                $row.Band = Get-WifiChannelBand -Channel $row.Channel
+            }
+
+            $row.Authentication = Get-WlanAuthenticationName -Algorithm $Record.AuthAlgorithm
+            $row.Encryption = Get-WlanCipherName -Algorithm $Record.CipherAlgorithm
+            $row.RadioType = Get-WlanPhyTypeName -PhyType $Record.PhyType
+            if ([double]$Record.RxRateKbps -gt 0) {
+                $row.Speed = ([math]::Round([double]$Record.RxRateKbps / 1000, 1)).ToString([System.Globalization.CultureInfo]::InvariantCulture) + " Mbps"
+            }
+        }
+    }
+
+    return [pscustomobject]$row
+}
+
+function ConvertFrom-WlanQueryResult {
+    param($Result)
+
+    $rows = @()
+    $errorCode = 0
+    if ($null -ne $Result) {
+        $errorCode = [int]$Result.Error
+        foreach ($record in @($Result.Interfaces)) {
+            if ($null -ne $record) { $rows += ConvertFrom-WlanConnectionRecord -Record $record }
+        }
+    }
+
+    return [pscustomobject]@{ Error = $errorCode; Interfaces = $rows }
+}
+
+function Select-WlanInterfaceRow {
+    param(
+        [object[]]$Rows,
+        [string]$InterfaceGuid = ""
+    )
+
+    $list = @($Rows | Where-Object { $null -ne $_ })
+    $wanted = [guid]::Empty
+    if ([guid]::TryParse($InterfaceGuid, [ref]$wanted)) {
+        foreach ($row in $list) {
+            $rowGuid = [guid]::Empty
+            if ([guid]::TryParse([string]$row.InterfaceGuid, [ref]$rowGuid) -and $rowGuid -eq $wanted) { return $row }
+        }
+        return $null
+    }
+
+    $connected = @($list | Where-Object { $_.Connected }) | Select-Object -First 1
+    if ($connected) { return $connected }
+    return ($list | Select-Object -First 1)
+}
+
+function ConvertFrom-WlanNetworkRecords {
+    param(
+        [object[]]$Networks,
+        [object[]]$BssEntries
+    )
+
+    $hiddenName = "<hidden network>"
+    $details = @{}
+    foreach ($bss in @($BssEntries | Where-Object { $null -ne $_ })) {
+        $ssid = [string]$bss.Ssid
+        if ([string]::IsNullOrEmpty($ssid)) { $ssid = $hiddenName }
+        $frequency = Get-WlanFrequencyInfo -FrequencyKhz ([double]$bss.CenterFrequencyKhz)
+        if (-not $details.ContainsKey($ssid)) { $details[$ssid] = New-Object System.Collections.Generic.List[object] }
+        $details[$ssid].Add([pscustomobject]@{
+            SSID = $ssid
+            BSSID = [string]$bss.Bssid
+            Signal = "$([int]$bss.LinkQuality)%"
+            Channel = if ($frequency.Channel -gt 0) { [string]$frequency.Channel } else { "" }
+            Band = if ($frequency.Channel -gt 0) { $frequency.Band } else { "" }
+            RadioType = Get-WlanPhyTypeName -PhyType $bss.PhyType
+        })
+    }
+
+    # Windows lists a network once per profile, so entries with the same name and security are merged.
+    $groups = [ordered]@{}
+    foreach ($network in @($Networks | Where-Object { $null -ne $_ })) {
+        $ssid = [string]$network.Ssid
+        if ([string]::IsNullOrEmpty($ssid)) { $ssid = $hiddenName }
+        $authentication = Get-WlanAuthenticationName -Algorithm $network.AuthAlgorithm
+        $key = "$ssid|$authentication"
+        if (-not $groups.Contains($key)) {
+            $groups[$key] = @{
+                SSID = $ssid
+                Authentication = $authentication
+                Encryption = Get-WlanCipherName -Algorithm $network.CipherAlgorithm
+                Signal = 0
+                ProfileName = ""
+                RadioTypes = New-Object System.Collections.Generic.List[string]
+            }
+        }
+
+        $group = $groups[$key]
+        if ([int]$network.SignalQuality -gt $group.Signal) { $group.Signal = [int]$network.SignalQuality }
+        if ([string]::IsNullOrEmpty($group.ProfileName) -and -not [string]::IsNullOrEmpty([string]$network.ProfileName)) {
+            $group.ProfileName = [string]$network.ProfileName
+        }
+        foreach ($phyType in @($network.PhyTypes)) {
+            $phyName = Get-WlanPhyTypeName -PhyType $phyType
+            if ($phyName -ne "--" -and -not $group.RadioTypes.Contains($phyName)) { [void]$group.RadioTypes.Add($phyName) }
+        }
+    }
+
+    $rows = @()
+    foreach ($group in $groups.Values) {
+        $bssDetails = if ($details.ContainsKey($group.SSID)) { @($details[$group.SSID].ToArray()) } else { @() }
+        $radioTypes = @($group.RadioTypes.ToArray()) + @($bssDetails | ForEach-Object { $_.RadioType } | Where-Object { $_ -and $_ -ne "--" })
+        $bssids = @($bssDetails | ForEach-Object { $_.BSSID } | Where-Object { $_ } | Sort-Object -Unique)
+        $hasProfile = -not [string]::IsNullOrEmpty($group.ProfileName)
+        $rows += [pscustomobject]@{
+            SSID = $group.SSID
+            Authentication = $group.Authentication
+            Encryption = $group.Encryption
+            Signal = if ($group.Signal -gt 0) { "$($group.Signal)%" } else { "--" }
+            SignalValue = $group.Signal
+            Channels = @($bssDetails | ForEach-Object { $_.Channel } | Where-Object { $_ } | Sort-Object { [int]$_ } -Unique)
+            Bands = @($bssDetails | ForEach-Object { $_.Band } | Where-Object { $_ } | Sort-Object -Unique)
+            RadioTypes = @($radioTypes | Where-Object { $_ } | Sort-Object -Unique)
+            Bssids = $bssids
+            BssidDetails = $bssDetails
+            BssidCount = $bssids.Count
+            HasProfile = $hasProfile
+            ProfileName = if ($hasProfile) { $group.ProfileName } else { $null }
+        }
+    }
+
+    $sorted = @($rows | Sort-Object -Property @{ Expression = "SignalValue"; Descending = $true }, @{ Expression = "SSID"; Descending = $false })
+    return ,$sorted
+}
+
+function ConvertFrom-WlanScanResult {
+    param($Result)
+
+    $scans = @()
+    if ($null -ne $Result) { $scans = @(@($Result.Scans) | Where-Object { $null -ne $_ }) }
+    $chosen = @(@($scans | Where-Object { [int]$_.State -eq 1 }) + $scans) | Select-Object -First 1
+
+    $output = [ordered]@{
+        InterfaceGuid = ""
+        Description = ""
+        Networks = @()
+        LocationDenied = $false
+        Error = 0
+    }
+    if ($null -ne $Result) { $output.Error = [int]$Result.Error }
+    if ($null -eq $chosen) { return [pscustomobject]$output }
+
+    $guid = [guid]::Empty
+    if ([guid]::TryParse([string]$chosen.InterfaceGuid, [ref]$guid)) { $output.InterfaceGuid = $guid.ToString("B").ToUpperInvariant() }
+    $output.Description = [string]$chosen.Description
+    $codes = @([int]$chosen.ScanError, [int]$chosen.NetworkError, [int]$chosen.BssError)
+    $output.LocationDenied = $codes -contains 5
+    if ($output.Error -eq 0) {
+        # A failed scan request still leaves the last results readable.
+        $listError = @([int]$chosen.NetworkError, [int]$chosen.BssError) | Where-Object { $_ -ne 0 } | Select-Object -First 1
+        if ($listError) { $output.Error = [int]$listError }
+    }
+    $output.Networks = ConvertFrom-WlanNetworkRecords -Networks @($chosen.Networks) -BssEntries @($chosen.BssEntries)
+    return [pscustomobject]$output
+}
+
+function Get-WlanInterfaceState {
+    try {
+        Import-WlanApiType
+        return ConvertFrom-WlanQueryResult -Result ([NetForge.Wlan]::GetConnections())
     } catch {
         Write-OperationLog -Action "Read WLAN interface status" -Result "Warning" -Detail $_.Exception.Message
         return $null
     }
 }
 
-function ConvertFrom-WlanInterfaceOutput {
-    param([string]$Output)
+function Set-CachedWlanInterfaceState {
+    param($State)
 
-    $ssid = "--"
-    $signal = "--"
-    $channel = "--"
-    $band = "--"
-    $auth = "--"
-    $speed = "--"
+    if ($null -eq $State) { return }
+    $script:CachedWlanInterfaceState = $State
+    $script:CachedWlanInterfaceStateTimestamp = Get-Date
+}
 
-    foreach ($line in @($Output -split "`n")) {
-        $trimmed = $line.Trim()
-        if ($trimmed -match '^\s*SSID\s*:\s*(.+)$' -and $trimmed -notmatch 'BSSID') {
-            $ssid = $Matches[1].Trim()
-        }
-        if ($trimmed -match '^\s*Signal\s*:\s*(.+)$') {
-            $signal = $Matches[1].Trim()
-        }
-        if ($trimmed -match '^\s*Channel\s*:\s*(.+)$') {
-            $channel = $Matches[1].Trim()
-        }
-        if ($trimmed -match '^\s*Band\s*:\s*(.+)$') {
-            $band = $Matches[1].Trim()
-        }
-        if ($trimmed -match '^\s*Radio type\s*:\s*(.+)$') {
-            $radioType = $Matches[1].Trim()
-            if ($band -eq "--") {
-                if ($radioType -match '802\.11a' -or $radioType -match '802\.11ac' -or $radioType -match '802\.11ax' -or $radioType -match '802\.11n.*5') {
-                    $band = "5 GHz"
-                } else {
-                    $band = "2.4 GHz"
-                }
-            }
-        }
-        if ($trimmed -match '^\s*Authentication\s*:\s*(.+)$') {
-            $auth = $Matches[1].Trim()
-        }
-        if ($trimmed -match '^\s*Receive rate \(Mbps\)\s*:\s*(.+)$') {
-            $speed = $Matches[1].Trim() + " Mbps"
-        }
+function Get-CachedWlanInterfaceState {
+    param(
+        [int]$MaxAgeSec = $script:WlanInterfaceCacheTtlSec,
+        [switch]$CacheOnly
+    )
+
+    if ($null -ne $script:CachedWlanInterfaceState -and
+        ((Get-Date) - $script:CachedWlanInterfaceStateTimestamp).TotalSeconds -lt $MaxAgeSec) {
+        return $script:CachedWlanInterfaceState
     }
 
-    return [pscustomobject]@{
-        SSID = $ssid
-        Signal = $signal
-        Channel = $channel
-        Band = $band
-        Authentication = $auth
-        Speed = $speed
-    }
+    if ($CacheOnly) { return $null }
+
+    $state = Get-WlanInterfaceState
+    Set-CachedWlanInterfaceState -State $state
+    return $state
 }
 
 function Show-ConnectionStatusSnapshot {
@@ -6453,8 +7037,12 @@ function Show-ConnectionStatusSnapshot {
     $script:CachedAdapterList = @($Snapshot.Adapters)
     $script:CachedAdapterListTimestamp = Get-Date
 
-    if ($Snapshot.WlanOutputRefreshed -and -not [string]::IsNullOrWhiteSpace($Snapshot.WlanOutput)) {
-        Set-CachedWlanInterfaceOutput -Output $Snapshot.WlanOutput
+    $wlanState = $null
+    if ($null -ne $Snapshot.WlanResult) {
+        $wlanState = ConvertFrom-WlanQueryResult -Result $Snapshot.WlanResult
+        Set-CachedWlanInterfaceState -State $wlanState
+    } elseif ($Snapshot.WlanError) {
+        Write-OperationLog -Action "Read WLAN interface status" -Result "Warning" -Detail $Snapshot.WlanError
     }
 
     $activeAdapter = $Snapshot.Adapters |
@@ -6485,7 +7073,8 @@ function Show-ConnectionStatusSnapshot {
 
     if ($connType -eq "WiFi") {
         $script:pnlWifiInfo.Visibility = "Visible"
-        Update-WifiInfo -WlanOutput $Snapshot.WlanOutput
+        if ($null -eq $wlanState) { $wlanState = Get-CachedWlanInterfaceState -CacheOnly }
+        Update-WifiInfo -State $wlanState -InterfaceGuid ([string]$activeAdapter.InterfaceGuid)
     } else {
         $script:pnlWifiInfo.Visibility = "Collapsed"
     }
@@ -6516,28 +7105,25 @@ function Update-ConnectionStatus {
 
     $script:ConnectionStatusRefreshRunning = $true
     $script:ConnectionStatusRefreshPending = $false
-    $cachedWlanOutput = Get-CachedWlanInterfaceOutput -CacheOnly
 
     $ps = [PowerShell]::Create()
     $ps.AddScript({
-        param([string]$CachedWlanOutput)
+        param([string]$WlanSource)
 
         try {
             $adapters = @(Get-NetAdapter -ErrorAction Stop | Sort-Object Name)
             $ipv4Addresses = @(Get-NetIPAddress -AddressFamily IPv4 -ErrorAction SilentlyContinue)
             $defaultRoutes = @(Get-NetRoute -DestinationPrefix "0.0.0.0/0" -ErrorAction SilentlyContinue)
-            $wlanOutput = $CachedWlanOutput
-            $wlanOutputRefreshed = $false
+            $wlanResult = $null
+            $wlanError = ""
 
-            if ([string]::IsNullOrWhiteSpace($wlanOutput)) {
+            # 9 is NdisPhysicalMediumNative802_11. Without a Wi-Fi adapter up, the WLAN reader isn't compiled.
+            if (@($adapters | Where-Object { $_.Status -eq "Up" -and [int]$_.NdisPhysicalMedium -eq 9 }).Count -gt 0) {
                 try {
-                    $candidateOutput = netsh wlan show interfaces 2>&1 | Out-String
-                    if ($LASTEXITCODE -eq 0 -and -not [string]::IsNullOrWhiteSpace($candidateOutput)) {
-                        $wlanOutput = $candidateOutput
-                        $wlanOutputRefreshed = $true
-                    }
+                    if (-not ("NetForge.Wlan" -as [type])) { Add-Type -TypeDefinition $WlanSource -Language CSharp -ErrorAction Stop }
+                    $wlanResult = [NetForge.Wlan]::GetConnections()
                 } catch {
-                    $wlanOutput = ""
+                    $wlanError = $_.Exception.Message
                 }
             }
 
@@ -6547,8 +7133,8 @@ function Update-ConnectionStatus {
                 Adapters = $adapters
                 IPv4Addresses = $ipv4Addresses
                 DefaultRoutes = $defaultRoutes
-                WlanOutput = $wlanOutput
-                WlanOutputRefreshed = $wlanOutputRefreshed
+                WlanResult = $wlanResult
+                WlanError = $wlanError
             }
         } catch {
             return [pscustomobject]@{
@@ -6557,20 +7143,25 @@ function Update-ConnectionStatus {
                 Adapters = @()
                 IPv4Addresses = @()
                 DefaultRoutes = @()
-                WlanOutput = $CachedWlanOutput
-                WlanOutputRefreshed = $false
+                WlanResult = $null
+                WlanError = ""
             }
         }
-    }).AddArgument($cachedWlanOutput) | Out-Null
+    }).AddArgument($script:WlanApiSource) | Out-Null
 
     Start-BackgroundWork -PowerShell $ps -OnCompleted 'Complete-ConnectionStatusRefresh'
 }
 
 function Update-WifiInfo {
-    param([string]$WlanOutput = (Get-CachedWlanInterfaceOutput))
+    param(
+        $State = (Get-CachedWlanInterfaceState),
+        [string]$InterfaceGuid = ""
+    )
 
     try {
-        $wifiInfo = ConvertFrom-WlanInterfaceOutput -Output $WlanOutput
+        $wifiInfo = $null
+        if ($null -ne $State) { $wifiInfo = Select-WlanInterfaceRow -Rows @($State.Interfaces) -InterfaceGuid $InterfaceGuid }
+        if ($null -eq $wifiInfo) { $wifiInfo = ConvertFrom-WlanConnectionRecord -Record $null }
         $script:txtWifiSSID.Text = $wifiInfo.SSID
         $script:txtWifiSignal.Text = $wifiInfo.Signal
         $script:txtWifiChannel.Text = $wifiInfo.Channel
@@ -6833,6 +7424,34 @@ function Show-WifiNetworkList {
     Show-WifiActionState
 }
 
+function Get-AdapterNameByInterfaceGuid {
+    param([string]$InterfaceGuid)
+
+    $wanted = [guid]::Empty
+    if (-not [guid]::TryParse($InterfaceGuid, [ref]$wanted)) { return $null }
+    foreach ($adapter in @(Get-CachedNetAdapterList)) {
+        $adapterGuid = [guid]::Empty
+        if ([guid]::TryParse([string]$adapter.InterfaceGuid, [ref]$adapterGuid) -and $adapterGuid -eq $wanted) { return [string]$adapter.Name }
+    }
+    return $null
+}
+
+function Get-WlanScanMessage {
+    param($Scan)
+
+    if ($null -eq $Scan) { return "" }
+    if ($Scan.LocationDenied) {
+        return Get-UiString -Key "message.wifiLocationOff" -DefaultValue "Windows location access is off, so Windows won't list nearby WiFi networks or the connected network name."
+    }
+    if ([int]$Scan.Error -ne 0) {
+        return "WiFi scan failed: " + (New-Object System.ComponentModel.Win32Exception([int]$Scan.Error)).Message
+    }
+    if ([string]::IsNullOrEmpty([string]$Scan.InterfaceGuid)) {
+        return Get-UiString -Key "message.wifiNoInterface" -DefaultValue "No WiFi adapter was found."
+    }
+    return ""
+}
+
 function Complete-WifiNetworkScan {
     param($Result, [string]$ErrorMessage, [hashtable]$State)
 
@@ -6841,7 +7460,9 @@ function Complete-WifiNetworkScan {
 
     $scan = @($Result)[0]
     if (-not $ErrorMessage -and $scan.Success) {
-        Show-WifiNetworkList -Networks $scan.Networks -InterfaceName $scan.InterfaceName -Message $scan.Message
+        $converted = ConvertFrom-WlanScanResult -Result $scan.Result
+        $interfaceName = Get-AdapterNameByInterfaceGuid -InterfaceGuid $converted.InterfaceGuid
+        Show-WifiNetworkList -Networks $converted.Networks -InterfaceName $interfaceName -Message (Get-WlanScanMessage -Scan $converted)
     } else {
         $reason = if ($ErrorMessage) { $ErrorMessage } else { $scan.Message }
         Show-WifiNetworkList -Networks @() -InterfaceName $null -Message "WiFi scan failed: $reason"
@@ -6861,163 +7482,23 @@ function Invoke-WifiNetworkScan {
 
     $ps = [PowerShell]::Create()
     $null = $ps.AddScript({
-        function ConvertTo-NetworkObject {
-            param(
-                [hashtable]$Data,
-                [string[]]$Profiles
-            )
-
-            $signals = @($Data.Signals | Where-Object { $_ })
-            $signalValues = @()
-            foreach ($signal in $signals) {
-                if ($signal -match '(\d+)') { $signalValues += [int]$Matches[1] }
-            }
-            $bestSignal = if ($signalValues.Count -gt 0) { ($signalValues | Measure-Object -Maximum).Maximum } else { 0 }
-            $signalText = if ($bestSignal -gt 0) { "$bestSignal%" } else { "--" }
-            $channels = @($Data.Channels | Where-Object { $_ } | Sort-Object -Unique)
-            $bands = @($Data.Bands | Where-Object { $_ } | Sort-Object -Unique)
-            $radioTypes = @($Data.RadioTypes | Where-Object { $_ } | Sort-Object -Unique)
-            $bssids = @($Data.Bssids | Where-Object { $_ } | Sort-Object -Unique)
-            $bssidDetails = @($Data.BssidDetails | Where-Object { $_ } | ForEach-Object {
-                [pscustomobject]@{
-                    SSID = $Data.SSID
-                    BSSID = [string]$_.BSSID
-                    Signal = [string]$_.Signal
-                    Channel = [string]$_.Channel
-                    Band = [string]$_.Band
-                    RadioType = [string]$_.RadioType
-                }
-            })
-            $profileMatches = @($Profiles | Where-Object { $_ -eq $Data.SSID })
-
-            [pscustomobject]@{
-                SSID = $Data.SSID
-                Authentication = $Data.Authentication
-                Encryption = $Data.Encryption
-                Signal = $signalText
-                Channels = $channels
-                Bands = $bands
-                RadioTypes = $radioTypes
-                Bssids = $bssids
-                BssidDetails = $bssidDetails
-                BssidCount = $bssids.Count
-                HasProfile = $profileMatches.Count -gt 0
-                ProfileName = if ($profileMatches.Count -gt 0) { $profileMatches[0] } else { $null }
-            }
-        }
+        param([string]$WlanSource)
 
         try {
-            $profiles = @()
-            $profileOutput = netsh wlan show profiles 2>&1 | Out-String
-            foreach ($line in ($profileOutput -split "`n")) {
-                if ($line -match '^\s*(All User Profile|User Profile|Group Policy Profile)\s*:\s*(.+)$') {
-                    $profiles += $Matches[2].Trim()
-                }
-            }
-
-            $netOutput = netsh wlan show networks mode=bssid 2>&1 | Out-String
-            $netExit = $LASTEXITCODE
-            $interfaceName = $null
-            $networks = @()
-            $current = $null
-            $currentBssid = $null
-
-            foreach ($rawLine in ($netOutput -split "`n")) {
-                $line = $rawLine.Trim()
-                if ($line -match '^Interface name\s*:\s*(.+)$') {
-                    $interfaceName = $Matches[1].Trim()
-                    continue
-                }
-
-                if ($line -match '^SSID\s+\d+\s*:\s*(.*)$') {
-                    if ($null -ne $current) {
-                        $networks += ConvertTo-NetworkObject -Data $current -Profiles $profiles
-                    }
-
-                    $ssid = $Matches[1].Trim()
-                    if ([string]::IsNullOrWhiteSpace($ssid)) { $ssid = "<hidden network>" }
-                    $current = @{
-                        SSID = $ssid
-                        Authentication = "--"
-                        Encryption = "--"
-                        Signals = @()
-                        Channels = @()
-                        Bands = @()
-                        RadioTypes = @()
-                        Bssids = @()
-                        BssidDetails = @()
-                    }
-                    $currentBssid = $null
-                    continue
-                }
-
-                if ($null -eq $current) { continue }
-
-                if ($line -match '^Authentication\s*:\s*(.+)$') {
-                    $current.Authentication = $Matches[1].Trim()
-                } elseif ($line -match '^Encryption\s*:\s*(.+)$') {
-                    $current.Encryption = $Matches[1].Trim()
-                } elseif ($line -match '^BSSID\s+\d+\s*:\s*(.+)$') {
-                    $bssid = $Matches[1].Trim()
-                    $current.Bssids += $bssid
-                    $currentBssid = @{
-                        SSID = $current.SSID
-                        BSSID = $bssid
-                        Signal = ""
-                        Channel = ""
-                        Band = ""
-                        RadioType = ""
-                    }
-                    $current.BssidDetails += $currentBssid
-                } elseif ($line -match '^Signal\s*:\s*(.+)$') {
-                    $signalValue = $Matches[1].Trim()
-                    $current.Signals += $signalValue
-                    if ($currentBssid) { $currentBssid.Signal = $signalValue }
-                } elseif ($line -match '^Channel\s*:\s*(.+)$') {
-                    $channelValue = $Matches[1].Trim()
-                    $current.Channels += $channelValue
-                    if ($currentBssid) { $currentBssid.Channel = $channelValue }
-                } elseif ($line -match '^Band\s*:\s*(.+)$') {
-                    $bandValue = $Matches[1].Trim()
-                    $current.Bands += $bandValue
-                    if ($currentBssid) { $currentBssid.Band = $bandValue }
-                } elseif ($line -match '^Radio type\s*:\s*(.+)$') {
-                    $radioValue = $Matches[1].Trim()
-                    $current.RadioTypes += $radioValue
-                    if ($currentBssid) { $currentBssid.RadioType = $radioValue }
-                }
-            }
-
-            if ($null -ne $current) {
-                $networks += ConvertTo-NetworkObject -Data $current -Profiles $profiles
-            }
-
-            $message = ""
-            if ($networks.Count -eq 0) {
-                $messageLines = @($netOutput -split "`n" | ForEach-Object { $_.Trim() } | Where-Object { $_ -and $_ -notmatch '^Interface name\s*:' })
-                if ($netExit -ne 0 -and $messageLines.Count -gt 0) {
-                    $message = $messageLines[0]
-                } elseif ($messageLines.Count -gt 0) {
-                    $message = $messageLines[0]
-                } else {
-                    $message = "No WiFi networks found."
-                }
-            }
+            if (-not ("NetForge.Wlan" -as [type])) { Add-Type -TypeDefinition $WlanSource -Language CSharp -ErrorAction Stop }
             ,([pscustomobject]@{
                 Success = $true
-                InterfaceName = $interfaceName
-                Networks = @($networks)
-                Message = $message
+                Result = [NetForge.Wlan]::Scan(4000)
+                Message = ""
             })
         } catch {
             ,([pscustomobject]@{
                 Success = $false
-                InterfaceName = $null
-                Networks = @()
+                Result = $null
                 Message = $_.Exception.Message
             })
         }
-    })
+    }).AddArgument($script:WlanApiSource)
 
     Start-BackgroundWork -PowerShell $ps -OnCompleted 'Complete-WifiNetworkScan'
 }
@@ -13350,14 +13831,9 @@ function Get-CurrentNetworkSignature {
 
     $ssid = ""
     if ((Get-AdapterConnectionKind -Adapter $activeAdapter) -eq "WiFi") {
-        $wlanOutput = Get-CachedWlanInterfaceOutput
-        foreach ($line in ($wlanOutput -split "`n")) {
-            $trimmed = $line.Trim()
-            if ($trimmed -match '^\s*SSID\s*:\s*(.+)$' -and $trimmed -notmatch 'BSSID') {
-                $ssid = $Matches[1].Trim()
-                break
-            }
-        }
+        $wlanState = Get-CachedWlanInterfaceState
+        $wifiRow = if ($null -ne $wlanState) { Select-WlanInterfaceRow -Rows @($wlanState.Interfaces) -InterfaceGuid ([string]$activeAdapter.InterfaceGuid) } else { $null }
+        if ($wifiRow -and $wifiRow.Connected -and $wifiRow.SSID -ne "--") { $ssid = [string]$wifiRow.SSID }
     }
 
     return [pscustomobject]@{
@@ -13689,7 +14165,7 @@ function Invoke-PendingNetworkChange {
         $trigger = "NetworkAvailabilityChanged:$($availability.SourceEventArgs.IsAvailable)"
     }
 
-    $script:CachedWlanInterfaceOutput = $null
+    $script:CachedWlanInterfaceState = $null
     Invoke-AutoApplyProfile -Trigger $trigger
     [void](Invoke-AppRoutingPolicyRepair -Trigger $trigger)
 }

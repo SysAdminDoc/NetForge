@@ -130,10 +130,10 @@ $script:PluggedIn = @((Get-ListedAdapter 'Office'), (Get-ListedAdapter 'Spare'))
 $guardChoice += Get-SelectedAppRoutingInterfaceAlias
 Add-TestResult -Name 'GuardAdapter' -Data @{ WhileGone = $guardChoice[0]; AfterReturn = $guardChoice[1] }
 
-function Invoke-AutoApplyProfile { param($Trigger) $script:WlanCacheSeen = $script:CachedWlanInterfaceOutput }
+function Invoke-AutoApplyProfile { param($Trigger) $script:WlanCacheSeen = $script:CachedWlanInterfaceState }
 $script:NetworkChangeTimer.Stop()
 $script:WlanCacheSeen = 'not called'
-$script:CachedWlanInterfaceOutput = 'SSID : previous network'
+$script:CachedWlanInterfaceState = 'SSID : previous network'
 [void](New-Event -SourceIdentifier 'NetForge.NetworkAddressChanged')
 Invoke-PendingNetworkChange
 Add-TestResult -Name 'WlanCache' -Data @{ Seen = [string]$script:WlanCacheSeen }

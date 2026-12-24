@@ -292,6 +292,8 @@
     "message.wifiHelp": "Los perfiles WLAN guardados se conectan de inmediato. Las redes seguras no guardadas requieren contraseña.",
     "message.wifiScanHint": "Pulse Buscar redes para encontrar redes inalambricas cercanas.",
     "message.wifiSpectrumPlaceholder": "Busque redes WiFi para crear la utilizacion de canales.",
+    "message.wifiLocationOff": "El acceso a la ubicación de Windows está desactivado, así que Windows no muestra las redes WiFi cercanas ni el nombre de la red conectada.",
+    "message.wifiNoInterface": "No se encontró ningún adaptador WiFi.",
     "placeholder.dnsLookup": "Escriba un dominio y pulse Resolver...",
     "placeholder.releaseCheck": "Pulse Verificar versión para consultar la última versión en GitHub.",
     "placeholder.autoApplyInspector": "Pulse Actualizar para inspeccionar el estado de auto-aplicación.",

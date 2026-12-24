@@ -2187,43 +2187,6 @@ Describe 'WiFi spectrum helpers' {
     }
 }
 
-Describe 'WLAN interface status parsing' {
-    BeforeAll {
-        Import-NetForgeFunction -Name @('ConvertFrom-WlanInterfaceOutput')
-    }
-
-    It 'parses connected interface details and infers a missing band' {
-        $output = @'
-    Name                   : Wi-Fi
-    State                  : connected
-    SSID                   : Clinic Wireless
-    BSSID                  : 00:11:22:33:44:55
-    Authentication         : WPA2-Personal
-    Radio type             : 802.11ac
-    Channel                : 149
-    Receive rate (Mbps)    : 866.7
-    Signal                 : 82%
-'@
-
-        $result = ConvertFrom-WlanInterfaceOutput -Output $output
-
-        $result.SSID | Should -Be 'Clinic Wireless'
-        $result.Signal | Should -Be '82%'
-        $result.Channel | Should -Be '149'
-        $result.Band | Should -Be '5 GHz'
-        $result.Authentication | Should -Be 'WPA2-Personal'
-        $result.Speed | Should -Be '866.7 Mbps'
-    }
-
-    It 'returns display fallbacks for empty output' {
-        $result = ConvertFrom-WlanInterfaceOutput -Output ''
-
-        $result.SSID | Should -Be '--'
-        $result.Signal | Should -Be '--'
-        $result.Speed | Should -Be '--'
-    }
-}
-
 Describe 'Profile storage migration' {
     BeforeAll {
         Import-NetForgeFunction -Name @(
@@ -4665,5 +4628,82 @@ Describe 'Encrypted DNS server state' {
         Mock Get-ItemProperty { [pscustomobject]@{ EnableDot = 0 } } -ParameterFilter { $Path -like '*\Dnscache\Parameters' }
         Get-DotGlobalEnabled | Should -BeFalse
         Should -Invoke netsh -Times 1 -Exactly
+    }
+}
+
+Describe 'WLAN API conversion' {
+    BeforeAll {
+        Import-NetForgeFunction -Name @(
+            'Get-WifiChannelBand',
+            'Get-WlanFrequencyInfo',
+            'Get-WlanPhyTypeName',
+            'Get-WlanAuthenticationName',
+            'Get-WlanCipherName',
+            'ConvertFrom-WlanConnectionRecord',
+            'ConvertFrom-WlanNetworkRecords',
+            'ConvertFrom-WlanScanResult'
+        )
+    }
+
+    It 'reads a 6 GHz Wi-Fi 7 connection from the API values and flags a location block' {
+        $record = [pscustomobject]@{
+            InterfaceGuid = '092a2890-bd74-4886-bc9c-eacb7ef56294'; Description = 'Wi-Fi 7 adapter'; State = 1; ConnectionError = 0
+            Ssid = 'Clinic'; Bssid = 'aa:bb:cc:dd:ee:ff'; PhyType = 11; SignalQuality = 82; RxRateKbps = 2882000
+            AuthAlgorithm = 9; CipherAlgorithm = 4; ChannelNumber = 33; CenterFrequencyKhz = 6115000
+        }
+
+        $row = ConvertFrom-WlanConnectionRecord -Record $record
+
+        $row.InterfaceGuid | Should -Be '{092A2890-BD74-4886-BC9C-EACB7EF56294}'
+        $row.SSID | Should -Be 'Clinic'
+        $row.Band | Should -Be '6 GHz'
+        $row.Channel | Should -Be '33'
+        $row.RadioType | Should -Be '802.11be'
+        $row.Authentication | Should -Be 'WPA3-Personal'
+        $row.Encryption | Should -Be 'CCMP'
+        $row.Signal | Should -Be '82%'
+        $row.Speed | Should -Be '2882 Mbps'
+
+        $blocked = ConvertFrom-WlanConnectionRecord -Record ([pscustomobject]@{ InterfaceGuid = $record.InterfaceGuid; State = 1; ConnectionError = 5 })
+        $blocked.LocationDenied | Should -BeTrue
+        $blocked.Connected | Should -BeFalse
+        $blocked.SSID | Should -Be '--'
+    }
+
+    It 'merges scan entries per network and takes bands from BSS frequencies' {
+        $scanResult = [pscustomobject]@{
+            Error = 0
+            Scans = @([pscustomobject]@{
+                InterfaceGuid = '092a2890-bd74-4886-bc9c-eacb7ef56294'; Description = 'Wi-Fi 7 adapter'; State = 4
+                ScanError = 0; NetworkError = 0; BssError = 0
+                Networks = @(
+                    [pscustomobject]@{ Ssid = 'Clinic'; ProfileName = ''; SignalQuality = 70; AuthAlgorithm = 7; CipherAlgorithm = 4; PhyTypes = @(7, 10) },
+                    [pscustomobject]@{ Ssid = 'Clinic'; ProfileName = 'Clinic'; SignalQuality = 90; AuthAlgorithm = 7; CipherAlgorithm = 4; PhyTypes = @(10) },
+                    [pscustomobject]@{ Ssid = 'Lobby'; ProfileName = ''; SignalQuality = 40; AuthAlgorithm = 1; CipherAlgorithm = 0; PhyTypes = @(7) }
+                )
+                BssEntries = @(
+                    [pscustomobject]@{ Ssid = 'Clinic'; Bssid = '00:11:22:33:44:55'; PhyType = 10; LinkQuality = 90; CenterFrequencyKhz = 5180000 },
+                    [pscustomobject]@{ Ssid = 'Clinic'; Bssid = '00:11:22:33:44:66'; PhyType = 7; LinkQuality = 60; CenterFrequencyKhz = 2437000 }
+                )
+            })
+        }
+
+        $scan = ConvertFrom-WlanScanResult -Result $scanResult
+
+        $scan.LocationDenied | Should -BeFalse
+        $scan.Networks.Count | Should -Be 2
+        $clinic = $scan.Networks[0]
+        $clinic.SSID | Should -Be 'Clinic'
+        $clinic.HasProfile | Should -BeTrue
+        $clinic.Signal | Should -Be '90%'
+        $clinic.Authentication | Should -Be 'WPA2-Personal'
+        $clinic.Channels | Should -Be @('6', '36')
+        $clinic.Bands | Should -Be @('2.4 GHz', '5 GHz')
+        $clinic.BssidCount | Should -Be 2
+        $scan.Networks[1].Authentication | Should -Be 'Open'
+
+        $denied = ConvertFrom-WlanScanResult -Result ([pscustomobject]@{ Error = 0; Scans = @([pscustomobject]@{ InterfaceGuid = '092a2890-bd74-4886-bc9c-eacb7ef56294'; State = 4; ScanError = 5; NetworkError = 5; BssError = 5 }) })
+        $denied.LocationDenied | Should -BeTrue
+        $denied.Networks.Count | Should -Be 0
     }
 }
