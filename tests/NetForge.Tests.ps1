@@ -78,6 +78,8 @@ Describe 'Profile validation' {
             'ConvertTo-NetworkIdText',
             'Get-UiString',
             'Get-ProfileValidationResult',
+            'ConvertFrom-AdditionalAddressText',
+            'Normalize-AdditionalAddressList',
             'Write-ProfileFileAtomic'
         )
         $script:ProfileSchemaVersion = 3
@@ -411,6 +413,8 @@ Describe 'Profile QR payload helpers' {
             'ConvertTo-NetworkIdText',
             'Get-UiString',
             'Get-ProfileValidationResult',
+            'ConvertFrom-AdditionalAddressText',
+            'Normalize-AdditionalAddressList',
             'ConvertTo-Base64Url',
             'ConvertFrom-Base64Url',
             'ConvertTo-GzipBase64Url',
@@ -2212,6 +2216,8 @@ Describe 'Profile storage migration' {
             'ConvertTo-NetworkIdText',
             'Get-UiString',
             'Get-ProfileValidationResult',
+            'ConvertFrom-AdditionalAddressText',
+            'Normalize-AdditionalAddressList',
             'Resolve-ProfileStorePath',
             'Test-SamePath',
             'Get-FileSha256',
@@ -2553,7 +2559,9 @@ Describe 'Configuration export and import preview' {
             'Normalize-MappedDriveList',
             'ConvertTo-NetworkIdText',
             'Get-UiString',
-            'Get-ProfileValidationResult'
+            'Get-ProfileValidationResult',
+            'ConvertFrom-AdditionalAddressText',
+            'Normalize-AdditionalAddressList'
         )
         $script:ProfileSchemaVersion = 3
     }
@@ -3181,7 +3189,10 @@ Describe 'Profile apply target validation' {
             'ConvertTo-MappedDriveText',
             'Normalize-MappedDriveList',
             'Get-EncryptedOnlyDnsError',
-            'Get-ProfileApplyTarget'
+            'Get-ProfileApplyTarget',
+            'Get-ProfileProperty',
+            'ConvertFrom-AdditionalAddressText',
+            'Normalize-AdditionalAddressList'
         )
     }
 
@@ -3784,7 +3795,8 @@ Describe 'Network snapshot restore planning' {
             'Set-AdapterStaticAddresses',
             'Get-NetworkSnapshotRestorePlan',
             'Set-AdapterStaticRoutes',
-            'Restore-NetworkSnapshot'
+            'Restore-NetworkSnapshot',
+            'Enable-DhcpStaticCoexistence'
         )
     }
 
@@ -3888,6 +3900,7 @@ Describe 'Network mutation control flow' {
             'Update-Status',
             'Set-AdapterStaticRoutes',
             'Restore-NetworkSnapshot',
+            'Enable-DhcpStaticCoexistence',
             'Invoke-NetworkMutation'
         )
 
@@ -3972,6 +3985,7 @@ Describe 'Static address apply' {
             'Set-AdapterStaticAddresses',
             'Get-NetworkSnapshotRestorePlan',
             'Restore-NetworkSnapshot',
+            'Enable-DhcpStaticCoexistence',
             'Set-AdapterStaticRoutes',
             'Register-LastNetworkSnapshot',
             'Get-SnapshotFileKey',
@@ -4961,5 +4975,169 @@ Describe 'Network snapshot store and timed revert' {
         $tampered.Message | Should -Match 'changed'
         Should -Invoke Restore-NetworkSnapshot -Times 1 -Exactly
         Should -Invoke Unregister-ScheduledTask -Times 3 -Exactly
+    }
+}
+
+Describe 'Extra IPv4 addresses' {
+    BeforeAll {
+        Import-NetForgeFunction -Name @(
+            'Test-ValidIP',
+            'Test-ValidIPv4Address',
+            'Test-ValidIPv4PrefixLength',
+            'Test-ValidIPv6Address',
+            'Test-ValidIPv6PrefixLength',
+            'Get-ProfileProperty',
+            'ConvertFrom-AdditionalAddressText',
+            'ConvertTo-AdditionalAddressText',
+            'Normalize-AdditionalAddressList',
+            'Test-ManualRouteRow',
+            'Get-ReplaceableAddressRows',
+            'Get-DefaultRouteRows',
+            'Wait-WithResponsiveWindow',
+            'Wait-AddressCheck',
+            'Set-AdapterStaticAddresses',
+            'Enable-DhcpStaticCoexistence',
+            'Get-NetworkSnapshotRestorePlan',
+            'Set-AdapterStaticRoutes',
+            'Restore-NetworkSnapshot',
+            'Register-LastNetworkSnapshot',
+            'Invoke-NetworkMutation',
+            'Invoke-AdapterIPTarget',
+            'Get-DhcpLeftoverList'
+        )
+
+        function New-FakeAddress {
+            param($IPAddress, $PrefixLength = 24, $PrefixOrigin = 'Manual', $AddressState = 'Preferred')
+            [pscustomobject]@{ InterfaceIndex = 7; IPAddress = $IPAddress; PrefixLength = $PrefixLength; PrefixOrigin = $PrefixOrigin; AddressState = $AddressState; AddressFamily = 'IPv4' }
+        }
+        function New-FakeRoute {
+            param($NextHop, [timespan]$ValidLifetime = [timespan]::MaxValue)
+            [pscustomobject]@{ InterfaceIndex = 7; DestinationPrefix = '0.0.0.0/0'; NextHop = $NextHop; RouteMetric = 0; Protocol = $(if ($ValidLifetime -eq [timespan]::MaxValue) { 'NetMgmt' } else { 'Dhcp' }); ValidLifetime = $ValidLifetime }
+        }
+        function Get-FakeSet { @($script:FakeAddresses | ForEach-Object { "$($_.IPAddress)/$($_.PrefixLength)" } | Sort-Object) }
+    }
+
+    BeforeEach {
+        # A stand-in adapter that acts the way a real one did: adding a fixed address to a DHCP
+        # adapter turns DHCP off and drops the lease, unless coexistence is on.
+        $script:FakeDhcp = 'Disabled'
+        $script:FakeCoexist = $false
+        $script:FakeDuplicate = ''
+        $script:FakeAddresses = @((New-FakeAddress '10.0.0.5'), (New-FakeAddress '192.168.50.5'))
+        $script:FakeRoutes = @(New-FakeRoute '10.0.0.254')
+        $script:FakeChanges = New-Object System.Collections.ArrayList
+        $script:NetworkApplyNotes = @()
+        $script:NetworkChangeRunning = $false
+        $script:SnapshotsPath = $null
+        $script:TimedRevertEnabled = $false
+        $script:FakeAdapter = [pscustomobject]@{ Name = 'Ethernet'; ifIndex = 7 }
+
+        Mock Get-NetAdapter { $script:FakeAdapter }
+        Mock Get-NetIPInterface { [pscustomobject]@{ AddressFamily = 'IPv4'; Dhcp = $script:FakeDhcp } }
+        Mock Set-NetIPInterface {
+            if ([string]$Dhcp -eq 'Enabled' -and $script:FakeDhcp -ne 'Enabled') {
+                $script:FakeAddresses = @($script:FakeAddresses | Where-Object { $_.PrefixOrigin -ne 'Manual' }) + (New-FakeAddress '10.0.0.99' 24 'Dhcp')
+                $script:FakeRoutes += New-FakeRoute '10.0.0.1' ([timespan]::FromHours(8))
+            } elseif ([string]$Dhcp -eq 'Disabled' -and $script:FakeDhcp -eq 'Enabled') {
+                $script:FakeAddresses = @($script:FakeAddresses | Where-Object { $_.PrefixOrigin -ne 'Dhcp' })
+                $script:FakeRoutes = @($script:FakeRoutes | Where-Object { $_.Protocol -ne 'Dhcp' })
+            }
+            $script:FakeDhcp = [string]$Dhcp
+            [void]$script:FakeChanges.Add("dhcp $Dhcp")
+        }
+        Mock Enable-DhcpStaticCoexistence { $script:FakeCoexist = $true; [void]$script:FakeChanges.Add('coexist') }
+        Mock Get-NetIPAddress { $script:FakeAddresses | Where-Object { -not $AddressFamily -or $_.AddressFamily -eq [string]$AddressFamily } }
+        Mock New-NetIPAddress {
+            if ($script:FakeDhcp -eq 'Enabled' -and -not $script:FakeCoexist) {
+                $script:FakeDhcp = 'Disabled'
+                $script:FakeAddresses = @($script:FakeAddresses | Where-Object { $_.PrefixOrigin -ne 'Dhcp' })
+                $script:FakeRoutes = @($script:FakeRoutes | Where-Object { $_.Protocol -ne 'Dhcp' })
+            }
+            $state = if ($IPAddress -eq $script:FakeDuplicate) { 'Duplicate' } else { 'Preferred' }
+            $script:FakeAddresses += New-FakeAddress $IPAddress $PrefixLength 'Manual' $state
+            [void]$script:FakeChanges.Add("add $IPAddress")
+        }
+        Mock Set-NetIPAddress {}
+        function Remove-NetIPAddress {
+            [CmdletBinding()]
+            param([Parameter(ValueFromPipeline)]$InputObject, $InterfaceIndex, $IPAddress, $Confirm)
+            process {
+                $address = if ($InputObject) { $InputObject.IPAddress } else { $IPAddress }
+                $script:FakeAddresses = @($script:FakeAddresses | Where-Object { $_.IPAddress -ne $address })
+            }
+        }
+        Mock Get-NetRoute { $script:FakeRoutes | Where-Object { -not $DestinationPrefix -or $_.DestinationPrefix -eq $DestinationPrefix[0] } }
+        Mock New-NetRoute { $script:FakeRoutes += New-FakeRoute $NextHop; [void]$script:FakeChanges.Add("route $NextHop") }
+        function Remove-NetRoute {
+            [CmdletBinding()]
+            param([Parameter(ValueFromPipeline)]$InputObject, $InterfaceIndex, $DestinationPrefix, $NextHop, $Confirm)
+            process {
+                $hop = if ($InputObject) { $InputObject.NextHop } else { $NextHop }
+                $script:FakeRoutes = @($script:FakeRoutes | Where-Object { $_.NextHop -ne $hop })
+            }
+        }
+        Mock Set-DnsClientServerAddress {}
+        function Get-AdapterNetworkSnapshot {
+            param($Adapter, $Reason)
+            [pscustomobject]@{
+                CapturedAt = 'now'; InterfaceIndex = 7; Dhcp = $script:FakeDhcp
+                IPv4Addresses = @($script:FakeAddresses | Select-Object IPAddress, PrefixLength, PrefixOrigin, AddressState)
+                DefaultRoutes = @($script:FakeRoutes | Select-Object NextHop, RouteMetric, @{ n = 'Manual'; e = { $_.ValidLifetime -eq [timespan]::MaxValue } })
+                IPv6Addresses = @(); IPv6DefaultRoutes = @(); DnsAutomatic = $true; StaticDnsServers = @(); Environment = $null
+            }
+        }
+        function Write-OperationLog {}
+        function Update-Status { param($Message, $Type) $script:FakeStatus = $Message }
+        function Show-RestoreSnapshotButtonState {}
+    }
+
+    It 'applies a main and two extra addresses, gives the extras no gateway, and puts the old set back on a conflict' {
+        $extras = Normalize-AdditionalAddressList -Addresses "10.0.0.51/24`r`n192.168.7.10/24" -MainAddress '10.0.0.50'
+        $extras.IsValid | Should -BeTrue
+        $target = [pscustomobject]@{ UseDHCP = $false; IPAddress = '10.0.0.50'; PrefixLength = 24; Gateway = '10.0.0.1'; AdditionalAddresses = $extras.Addresses; ConfigureIPv6 = $false }
+
+        Invoke-NetworkMutation -Adapter $script:FakeAdapter -ActionName 'Apply' -Quiet -ScriptBlock { Invoke-AdapterIPTarget -Adapter $script:FakeAdapter -Target $target } | Should -BeTrue
+        Get-FakeSet | Should -Be @('10.0.0.50/24', '10.0.0.51/24', '192.168.7.10/24')
+        @($script:FakeRoutes.NextHop) | Should -Be @('10.0.0.1')
+
+        $script:FakeAddresses = @((New-FakeAddress '10.0.0.5'), (New-FakeAddress '192.168.50.5'))
+        $script:FakeRoutes = @(New-FakeRoute '10.0.0.254')
+        $script:FakeDuplicate = '192.168.7.10'
+        Invoke-NetworkMutation -Adapter $script:FakeAdapter -ActionName 'Apply' -Quiet -ScriptBlock { Invoke-AdapterIPTarget -Adapter $script:FakeAdapter -Target $target } | Should -BeFalse
+        Get-FakeSet | Should -Be @('10.0.0.5/24', '192.168.50.5/24')
+        @($script:FakeRoutes.NextHop) | Should -Be @('10.0.0.254')
+        $script:FakeStatus | Should -Match '192\.168\.7\.10 is already in use'
+
+        # A profile saved before extra addresses existed has none, and one with a gateway keeps it.
+        (Normalize-AdditionalAddressList -Addresses $null).Addresses.Count | Should -Be 0
+        ConvertTo-AdditionalAddressText -Addresses (Normalize-AdditionalAddressList -Addresses '10.9.0.2/16 via 10.9.0.1').Addresses | Should -Be '10.9.0.2/16 via 10.9.0.1'
+    }
+
+    It 'keeps DHCP on beside a fixed address only once coexistence is on, and restores it beside the lease' {
+        $script:FakeDhcp = 'Enabled'
+        $script:FakeAddresses = @(New-FakeAddress '10.0.0.99' 24 'Dhcp')
+        $script:FakeRoutes = @(New-FakeRoute '10.0.0.1' ([timespan]::FromHours(8)))
+        $target = [pscustomobject]@{ UseDHCP = $true; AdditionalAddresses = @([pscustomobject]@{ IPAddress = '10.0.0.60'; PrefixLength = 24; Gateway = '' }); ConfigureIPv6 = $false }
+
+        Invoke-AdapterIPTarget -Adapter $script:FakeAdapter -Target $target
+        $script:FakeDhcp | Should -Be 'Enabled'
+        Get-FakeSet | Should -Be @('10.0.0.60/24', '10.0.0.99/24')
+        @($script:FakeRoutes.NextHop) | Should -Be @('10.0.0.1')
+        @($script:FakeChanges).IndexOf('coexist') | Should -BeLessThan @($script:FakeChanges).IndexOf('add 10.0.0.60')
+
+        # Rolled back from a plain static change, the fixed address goes back on beside the lease.
+        $snapshot = Get-AdapterNetworkSnapshot -Adapter $script:FakeAdapter
+        $script:FakeCoexist = $false
+        Invoke-AdapterIPTarget -Adapter $script:FakeAdapter -Target ([pscustomobject]@{ UseDHCP = $false; IPAddress = '172.16.0.5'; PrefixLength = 24; Gateway = ''; ConfigureIPv6 = $false })
+        $script:FakeDhcp | Should -Be 'Disabled'
+        (Restore-NetworkSnapshot -Snapshot $snapshot).Restored | Should -BeTrue
+        $script:FakeDhcp | Should -Be 'Enabled'
+        Get-FakeSet | Should -Be @('10.0.0.60/24', '10.0.0.99/24')
+
+        # Where Windows can't keep them together, the change stops instead of dropping the lease silently.
+        Mock Enable-DhcpStaticCoexistence {}
+        $script:FakeCoexist = $false
+        $script:FakeAddresses = @(New-FakeAddress '10.0.0.99' 24 'Dhcp')
+        { Invoke-AdapterIPTarget -Adapter $script:FakeAdapter -Target $target } | Should -Throw '*turned DHCP off*'
     }
 }

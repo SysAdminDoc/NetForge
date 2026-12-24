@@ -347,6 +347,9 @@
     "timedRevert.kept": "Changes kept.",
     "timedRevert.alreadyDone": "The change had already been undone.",
     "timedRevert.reverted": "The change was undone.",
-    "timedRevert.tooltip": "Undo IP, DNS, profile and route changes made in this window after 60 seconds unless you keep them. It still runs if NetForge closes."
+    "timedRevert.tooltip": "Undo IP, DNS, profile and route changes made in this window after 60 seconds unless you keep them. It still runs if NetForge closes.",
+    "label.extraIpv4Addresses": "EXTRA IPV4 ADDRESSES",
+    "message.extraAddressesHelp": "One per line, like 10.0.0.51/24. Add via 10.0.0.1 only if that address needs its own gateway. With DHCP, these stay on beside the leased address.",
+    "label.profileExtraAddresses": "Extra IPv4 addresses (one per line, like 10.0.0.51/24)"
   }
 }

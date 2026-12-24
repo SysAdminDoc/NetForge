@@ -347,6 +347,9 @@
     "timedRevert.kept": "Cambios conservados.",
     "timedRevert.alreadyDone": "El cambio ya se había deshecho.",
     "timedRevert.reverted": "El cambio se deshizo.",
-    "timedRevert.tooltip": "Deshace los cambios de IP, DNS, perfil y rutas hechos en esta ventana a los 60 segundos si no los conservas. Funciona aunque NetForge se cierre."
+    "timedRevert.tooltip": "Deshace los cambios de IP, DNS, perfil y rutas hechos en esta ventana a los 60 segundos si no los conservas. Funciona aunque NetForge se cierre.",
+    "label.extraIpv4Addresses": "DIRECCIONES IPV4 ADICIONALES",
+    "message.extraAddressesHelp": "Una por línea, como 10.0.0.51/24. Añade via 10.0.0.1 solo si esa dirección necesita su propia puerta de enlace. Con DHCP, se mantienen junto a la dirección concedida.",
+    "label.profileExtraAddresses": "Direcciones IPv4 adicionales (una por línea, como 10.0.0.51/24)"
   }
 }

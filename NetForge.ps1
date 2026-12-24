@@ -371,6 +371,8 @@ $script:AccessibilityNames = @{
     chkProfileMappedDrives = "Map network drives"
     txtProfileMappedDrives = "Profile mapped drive definitions"
     chkProfileDisconnectOtherDrives = "Disconnect mapped drives that aren't in this profile"
+    txtExtraAddresses = "Extra IPv4 addresses, one per line"
+    txtProfileExtraAddresses = "Profile extra IPv4 addresses, one per line"
     btnSaveProfile = "Save profile"
     btnProfileDiff = "Preview profile differences"
     btnApplyProfile = "Apply selected profile"
@@ -463,7 +465,7 @@ $script:AccessibilityNames = @{
 $script:AccessibilityTabOrder = @(
     "lstAdapters", "cmbUiTheme", "chkCompactMode", "btnRefresh", "btnShowPublicIP", "chkAdvancedAdapters", "btnEnableAdapter", "btnDisableAdapter",
     "txtInterfaceMetric", "chkMetricIPv4", "chkMetricIPv6", "btnApplyMetric", "btnAutoMetric", "btnIPv4FirstMetric", "btnIPv6FirstMetric",
-    "rbDHCP", "rbStatic", "txtIPAddress", "txtSubnet", "txtGateway", "txtPrefix", "chkConfigureIPv6Address", "txtIPv6Address", "txtIPv6Prefix", "txtIPv6Gateway", "chkTimedRevert", "btnApplyIP",
+    "rbDHCP", "rbStatic", "txtIPAddress", "txtSubnet", "txtGateway", "txtPrefix", "txtExtraAddresses", "chkConfigureIPv6Address", "txtIPv6Address", "txtIPv6Prefix", "txtIPv6Gateway", "chkTimedRevert", "btnApplyIP",
     "rbDnsDHCP", "rbDnsPreset", "rbDnsCustom", "txtDnsSearch", "cmbDnsCategory", "lstDnsPresets", "btnApplyDns", "btnDnsBenchmark",
     "lstProfiles", "btnNewProfile", "btnDeleteProfile", "btnExportProfileQr", "btnImportProfileQr", "btnChooseProfileStore", "btnUseOneDriveProfileStore", "btnRevertProfileStore", "btnProfileStoreHealth",
     "txtProfileName", "chkProfileAutoApply", "txtProfileMatchSsid", "txtProfileGatewayMac", "btnCaptureProfileMatch", "txtProfileMatchNetworkId", "txtProfilePriority", "chkProfileMatchAll",
@@ -2262,6 +2264,15 @@ function Apply-Localization {
                                     </Grid>
                                 </Border>
 
+                                <TextBlock Text="EXTRA IPV4 ADDRESSES" FontSize="11" FontWeight="SemiBold" Foreground="{DynamicResource TextMutedBrush}" Margin="0,0,0,12"/>
+
+                                <Border Background="{DynamicResource BgSecondaryBrush}" CornerRadius="8" BorderBrush="{DynamicResource BorderBrush}" BorderThickness="1" Padding="20" Margin="0,0,0,20">
+                                    <StackPanel>
+                                        <TextBlock Text="One per line, like 10.0.0.51/24. Add via 10.0.0.1 only if that address needs its own gateway. With DHCP, these stay on beside the leased address." FontSize="12" Foreground="{DynamicResource TextSecondaryBrush}" TextWrapping="Wrap" Margin="0,0,0,8"/>
+                                        <TextBox x:Name="txtExtraAddresses" Style="{StaticResource ModernTextBox}" Height="64" TextWrapping="Wrap" AcceptsReturn="True" VerticalScrollBarVisibility="Auto"/>
+                                    </StackPanel>
+                                </Border>
+
                                 <TextBlock Text="IPv6 ADDRESS CONFIGURATION" FontSize="11" FontWeight="SemiBold" Foreground="{DynamicResource TextMutedBrush}" Margin="0,0,0,12"/>
 
                                 <Border Background="{DynamicResource BgSecondaryBrush}" CornerRadius="8" BorderBrush="{DynamicResource BorderBrush}" BorderThickness="1" Padding="20" Margin="0,0,0,20">
@@ -2839,6 +2850,8 @@ function Apply-Localization {
                                                         <TextBox x:Name="txtProfilePrefix" Style="{StaticResource ModernTextBox}"/>
                                                     </StackPanel>
                                                 </Grid>
+                                                <TextBlock Text="Extra IPv4 addresses (one per line, like 10.0.0.51/24)" FontSize="11" Foreground="{DynamicResource TextMutedBrush}" Margin="0,8,0,4"/>
+                                                <TextBox x:Name="txtProfileExtraAddresses" Style="{StaticResource ModernTextBox}" Height="56" TextWrapping="Wrap" AcceptsReturn="True" VerticalScrollBarVisibility="Auto"/>
                                             </StackPanel>
                                         </Border>
 
@@ -4206,6 +4219,7 @@ function Get-AdapterNetworkSnapshot {
                 IPAddress = $_.IPAddress
                 PrefixLength = [int]$_.PrefixLength
                 PrefixOrigin = [string]$_.PrefixOrigin
+                AddressState = [string]$_.AddressState
             }
         })
 
@@ -4497,7 +4511,9 @@ function Set-AdapterStaticAddresses {
         [string]$AddressFamily,
         [object[]]$Addresses,
         [object[]]$Gateways,
-        [switch]$SkipAddressCheck
+        [switch]$SkipAddressCheck,
+        # DHCP stays on: its lease address and gateway are left alone, and only typed-in ones change.
+        [switch]$KeepDhcp
     )
 
     # The new addresses go on and pass the duplicate check first. The old ones come off only after
@@ -4521,6 +4537,7 @@ function Set-AdapterStaticAddresses {
             }
             continue
         }
+        if ($existing -and $KeepDhcp) { continue }
         if ($existing) {
             # The same address from DHCP. It has to go before it can be added as a fixed one.
             Remove-NetIPAddress -InterfaceIndex $InterfaceIndex -IPAddress $address.IPAddress -Confirm:$false -ErrorAction SilentlyContinue
@@ -4554,11 +4571,22 @@ function Set-AdapterStaticAddresses {
 
     $gatewayAddresses = @($Gateways | ForEach-Object { $_.NextHop })
     Get-DefaultRouteRows -InterfaceIndex $InterfaceIndex -AddressFamily $AddressFamily |
-        Where-Object { $_.NextHop -notin $gatewayAddresses } |
+        Where-Object { $_.NextHop -notin $gatewayAddresses -and (-not $KeepDhcp -or (Test-ManualRouteRow -Route $_)) } |
         Remove-NetRoute -Confirm:$false -ErrorAction SilentlyContinue
     Get-ReplaceableAddressRows -InterfaceIndex $InterfaceIndex -AddressFamily $AddressFamily |
-        Where-Object { $_.IPAddress -notin $wanted } |
+        Where-Object { $_.IPAddress -notin $wanted -and (-not $KeepDhcp -or $_.PrefixOrigin -eq "Manual") } |
         Remove-NetIPAddress -Confirm:$false -ErrorAction SilentlyContinue
+}
+
+function Enable-DhcpStaticCoexistence {
+    param([int]$InterfaceIndex)
+
+    # Without it, adding a fixed address turns DHCP off and drops the lease. The setting is kept
+    # across restarts. Documented under "netsh interface ipv4 set interface".
+    $output = netsh interface ipv4 set interface $InterfaceIndex dhcpstaticipcoexistence=enabled 2>&1 | Out-String
+    if ($LASTEXITCODE -ne 0) {
+        throw "Windows wouldn't keep a fixed address beside DHCP on this adapter. $($output.Trim())"
+    }
 }
 
 function Set-AdapterStaticRoutes {
@@ -4627,7 +4655,8 @@ function Get-NetworkSnapshotRestorePlan {
             $ipv4Addresses += [pscustomobject]@{
                 IPAddress = [string]$address.IPAddress
                 PrefixLength = $prefixLength
-                Manual = ([string]$address.PrefixOrigin -eq "Manual")
+                # A saved row Windows marks Invalid is not in use, so it does not count.
+                Manual = ([string]$address.PrefixOrigin -eq "Manual" -and [string]$address.AddressState -ne "Invalid")
             }
         }
     }
@@ -4735,15 +4764,14 @@ function Restore-NetworkSnapshot {
 
         if ($plan.DhcpEnabled) {
             Set-NetIPInterface -InterfaceIndex $plan.InterfaceIndex -AddressFamily IPv4 -Dhcp Enabled -ErrorAction Stop
-            # The lease brings its own address and gateway, so only what was typed in since then goes.
-            $keepAddresses = @($plan.IPv4Addresses | Where-Object { $_.Manual } | ForEach-Object { $_.IPAddress })
-            $keepGateways = @($plan.IPv4DefaultRoutes | Where-Object { $_.Manual } | ForEach-Object { $_.NextHop })
-            Get-ReplaceableAddressRows -InterfaceIndex $plan.InterfaceIndex -AddressFamily IPv4 |
-                Where-Object { $_.PrefixOrigin -eq "Manual" -and $_.IPAddress -notin $keepAddresses } |
-                Remove-NetIPAddress -Confirm:$false -ErrorAction SilentlyContinue
-            Get-DefaultRouteRows -InterfaceIndex $plan.InterfaceIndex -AddressFamily IPv4 |
-                Where-Object { (Test-ManualRouteRow -Route $_) -and $_.NextHop -notin $keepGateways } |
-                Remove-NetRoute -Confirm:$false -ErrorAction SilentlyContinue
+            # The lease brings its own address and gateway, so only what was typed in changes. Fixed
+            # addresses that sat beside the lease go back on beside it.
+            $manualAddresses = @($plan.IPv4Addresses | Where-Object { $_.Manual })
+            $manualGateways = @($plan.IPv4DefaultRoutes | Where-Object { $_.Manual })
+            if ($manualAddresses.Count -gt 0) {
+                Enable-DhcpStaticCoexistence -InterfaceIndex $plan.InterfaceIndex
+            }
+            Set-AdapterStaticAddresses -InterfaceIndex $plan.InterfaceIndex -AddressFamily IPv4 -KeepDhcp -Addresses $manualAddresses -Gateways $manualGateways -SkipAddressCheck
         } else {
             Set-NetIPInterface -InterfaceIndex $plan.InterfaceIndex -AddressFamily IPv4 -Dhcp Disabled -ErrorAction Stop
             Set-AdapterStaticAddresses -InterfaceIndex $plan.InterfaceIndex -AddressFamily IPv4 -Addresses $plan.IPv4Addresses -Gateways $plan.IPv4DefaultRoutes -SkipAddressCheck
@@ -5185,14 +5213,24 @@ function Get-IPApplyTarget {
         return $ipv6Target
     }
 
+    $extraText = if ($script:txtExtraAddresses) { $script:txtExtraAddresses.Text } else { "" }
+    $mainAddress = if ($script:rbDHCP.IsChecked) { "" } else { $script:txtIPAddress.Text.Trim() }
+    $extras = Normalize-AdditionalAddressList -Addresses $extraText -MainAddress $mainAddress
+    if (-not $extras.IsValid) {
+        return Get-ApplyValidationResult -IsValid $false -Message $extras.Message
+    }
+    $extraNote = if ($extras.Addresses.Count -gt 0) { "extra $(@($extras.Addresses | ForEach-Object { $_.IPAddress }) -join ', ') added" } else { "" }
+
     $statusParts = @()
     if ($script:rbDHCP.IsChecked) {
         $statusParts += "DHCP enabled"
+        if ($extraNote) { $statusParts += $extraNote }
         if ($ipv6Target.ConfigureIPv6) {
             $statusParts += "static IPv6 $($ipv6Target.IPv6Address) configured"
         }
         return Get-ApplyValidationResult -IsValid $true -Message "" -Data @{
             UseDHCP = $true
+            AdditionalAddresses = [object[]]@($extras.Addresses)
             ConfigureIPv6 = $ipv6Target.ConfigureIPv6
             IPv6Address = $ipv6Target.IPv6Address
             IPv6PrefixLength = $ipv6Target.IPv6PrefixLength
@@ -5217,6 +5255,7 @@ function Get-IPApplyTarget {
     }
 
     $statusParts += "Static IP $ip configured"
+    if ($extraNote) { $statusParts += $extraNote }
     if ($ipv6Target.ConfigureIPv6) {
         $statusParts += "static IPv6 $($ipv6Target.IPv6Address) configured"
     }
@@ -5226,6 +5265,7 @@ function Get-IPApplyTarget {
         IPAddress = $ip
         Gateway = $gateway
         PrefixLength = $prefix
+        AdditionalAddresses = [object[]]@($extras.Addresses)
         ConfigureIPv6 = $ipv6Target.ConfigureIPv6
         IPv6Address = $ipv6Target.IPv6Address
         IPv6PrefixLength = $ipv6Target.IPv6PrefixLength
@@ -5457,6 +5497,11 @@ function Get-ProfileApplyTarget {
         }
     }
 
+    $additional = Normalize-AdditionalAddressList -Addresses $ProfileData.AdditionalAddresses -MainAddress $(if ($useDhcp) { "" } else { $ipAddress })
+    if (-not $additional.IsValid) {
+        return Get-ApplyValidationResult -IsValid $false -Message "Profile '$($ProfileData.Name)': $($additional.Message)"
+    }
+
     $dnsServers = @()
     if (-not $useDnsAutomatic) {
         $primary = if ($ProfileData.PrimaryDNS) { ([string]$ProfileData.PrimaryDNS).Trim() } else { "" }
@@ -5509,6 +5554,7 @@ function Get-ProfileApplyTarget {
         IPAddress = $ipAddress
         Gateway = $gateway
         PrefixLength = if ($useDhcp) { 0 } else { $prefix }
+        AdditionalAddresses = [object[]]@($additional.Addresses)
         UseAutomatic = $useDnsAutomatic
         Servers = @($dnsServers | Select-Object -Unique)
         ConfigureNetworkCategory = $configureNetworkCategory
@@ -5531,7 +5577,21 @@ function Invoke-AdapterIPTarget {
         [pscustomobject]$Target
     )
 
-    if ($Target.UseDHCP) {
+    $extras = @($Target.AdditionalAddresses | Where-Object { $null -ne $_ -and -not [string]::IsNullOrWhiteSpace($_.IPAddress) })
+    # An extra address gets a gateway only when one was typed in for it.
+    $extraGateways = @($extras | Where-Object { -not [string]::IsNullOrWhiteSpace($_.Gateway) } | ForEach-Object {
+        [pscustomobject]@{ NextHop = $_.Gateway; RouteMetric = $null }
+    })
+
+    if ($Target.UseDHCP -and $extras.Count -gt 0) {
+        Set-NetIPInterface -InterfaceIndex $Adapter.ifIndex -AddressFamily IPv4 -Dhcp Enabled -ErrorAction Stop
+        Enable-DhcpStaticCoexistence -InterfaceIndex $Adapter.ifIndex
+        Set-AdapterStaticAddresses -InterfaceIndex $Adapter.ifIndex -AddressFamily IPv4 -KeepDhcp -Addresses $extras -Gateways $extraGateways
+        $interface = Get-NetIPInterface -InterfaceIndex $Adapter.ifIndex -AddressFamily IPv4 -ErrorAction SilentlyContinue | Select-Object -First 1
+        if ([string]$interface.Dhcp -ne "Enabled") {
+            throw "Windows turned DHCP off when the extra address went on, so this adapter can't keep a fixed address beside DHCP."
+        }
+    } elseif ($Target.UseDHCP) {
         Set-NetIPInterface -InterfaceIndex $Adapter.ifIndex -AddressFamily IPv4 -Dhcp Enabled -ErrorAction Stop
         # Turning DHCP on already makes Windows drop most of these, so one can be gone by now.
         Get-ReplaceableAddressRows -InterfaceIndex $Adapter.ifIndex -AddressFamily IPv4 |
@@ -5546,9 +5606,9 @@ function Invoke-AdapterIPTarget {
         }
     } else {
         Set-NetIPInterface -InterfaceIndex $Adapter.ifIndex -AddressFamily IPv4 -Dhcp Disabled -ErrorAction Stop
-        Set-AdapterStaticAddresses -InterfaceIndex $Adapter.ifIndex -AddressFamily IPv4 `
-            -Addresses ([pscustomobject]@{ IPAddress = $Target.IPAddress; PrefixLength = $Target.PrefixLength }) `
-            -Gateways ([pscustomobject]@{ NextHop = $Target.Gateway; RouteMetric = $null })
+        $addresses = @([pscustomobject]@{ IPAddress = $Target.IPAddress; PrefixLength = $Target.PrefixLength }) + $extras
+        $gateways = @([pscustomobject]@{ NextHop = $Target.Gateway; RouteMetric = $null }) + $extraGateways
+        Set-AdapterStaticAddresses -InterfaceIndex $Adapter.ifIndex -AddressFamily IPv4 -Addresses $addresses -Gateways $gateways
     }
 
     if ($Target.ConfigureIPv6) {
@@ -5584,8 +5644,9 @@ function Get-AddressRemovalList {
         [pscustomobject]$Target
     )
 
+    $extraAddresses = @($Target.AdditionalAddresses | Where-Object { $null -ne $_ } | ForEach-Object { [string]$_.IPAddress })
     $rows = @(Get-ReplaceableAddressRows -InterfaceIndex $Adapter.ifIndex -AddressFamily IPv4 | Where-Object {
-        if ($Target.UseDHCP) { $_.PrefixOrigin -eq "Manual" } else { $_.IPAddress -ne $Target.IPAddress }
+        if ($Target.UseDHCP) { $_.PrefixOrigin -eq "Manual" -and $_.IPAddress -notin $extraAddresses } else { $_.IPAddress -ne $Target.IPAddress -and $_.IPAddress -notin $extraAddresses }
     })
     if ($Target.ConfigureIPv6) {
         $newAddress = [System.Net.IPAddress]::Parse($Target.IPv6Address).ToString()
@@ -6736,6 +6797,9 @@ function Get-AdapterDisplaySnapshot {
     return [pscustomobject]@{
         IPv4Interface = $ipInterfaces | Where-Object { $_.AddressFamily -eq "IPv4" } | Select-Object -First 1
         IPv4Address = $ipAddresses | Where-Object { $_.AddressFamily -eq "IPv4" } | Select-Object -First 1
+        IPv4ManualAddresses = @($ipAddresses |
+            Where-Object { $_.AddressFamily -eq "IPv4" -and $_.PrefixOrigin -eq "Manual" -and $_.AddressState -ne "Invalid" -and $_.IPAddress -notlike "169.254.*" } |
+            ForEach-Object { [pscustomobject]@{ IPAddress = [string]$_.IPAddress; PrefixLength = [int]$_.PrefixLength } })
         IPv4DefaultRoute = $routes | Where-Object { $_.DestinationPrefix -eq "0.0.0.0/0" } | Select-Object -First 1
         IPv6ManualAddress = $ipAddresses |
             Where-Object { $_.AddressFamily -eq "IPv6" -and $_.PrefixOrigin -eq "Manual" -and $_.IPAddress -ne "::1" -and $_.IPAddress -notlike "fe80:*" } |
@@ -6756,14 +6820,16 @@ function Get-AdapterDisplaySnapshot {
 function Set-IPv4EditorFields {
     param(
         $Address,
-        $DefaultRoute
+        $DefaultRoute,
+        [object[]]$ExtraAddresses = @()
     )
 
-    # Always writes all four fields, so nothing is left over from the adapter shown before.
+    # Always writes every field, so nothing is left over from the adapter shown before.
     $script:txtIPAddress.Text = if ($Address) { $Address.IPAddress } else { "" }
     $script:txtPrefix.Text = if ($Address) { $Address.PrefixLength.ToString() } else { "" }
     $script:txtSubnet.Text = if ($Address) { Get-SubnetFromPrefix -Prefix $Address.PrefixLength } else { "" }
     $script:txtGateway.Text = if ($DefaultRoute) { $DefaultRoute.NextHop } else { "" }
+    if ($script:txtExtraAddresses) { $script:txtExtraAddresses.Text = ConvertTo-AdditionalAddressText -Addresses $ExtraAddresses }
 }
 
 function Test-AdapterDhcpEnabled {
@@ -6824,9 +6890,12 @@ function Update-AdapterDisplay {
             $script:txtCurrentIP.Text = Get-UiString -Key "status.notConfigured" -DefaultValue "Not configured"
         }
 
-        Set-IPv4EditorFields -Address $ipConfig -DefaultRoute $snapshot.IPv4DefaultRoute
+        # With DHCP every typed-in address is an extra one. Otherwise the first one is the main address.
+        $dhcpOn = Test-AdapterDhcpEnabled -Snapshot $snapshot
+        $extraRows = @($snapshot.IPv4ManualAddresses | Where-Object { $null -ne $_ -and ($dhcpOn -or -not $ipConfig -or $_.IPAddress -ne $ipConfig.IPAddress) })
+        Set-IPv4EditorFields -Address $ipConfig -DefaultRoute $snapshot.IPv4DefaultRoute -ExtraAddresses $extraRows
 
-        if (Test-AdapterDhcpEnabled -Snapshot $snapshot) {
+        if ($dhcpOn) {
             $script:rbDHCP.IsChecked = $true
         } else {
             $script:rbStatic.IsChecked = $true
@@ -12660,6 +12729,98 @@ function Set-MappedDriveState {
     }
 }
 
+function ConvertFrom-AdditionalAddressText {
+    param([string]$Text)
+
+    $addresses = @()
+    if ([string]::IsNullOrWhiteSpace($Text)) { return $addresses }
+
+    foreach ($line in ($Text -split '[\r\n;]+')) {
+        $trimmed = $line.Trim()
+        if ([string]::IsNullOrWhiteSpace($trimmed)) { continue }
+        if ($trimmed -notmatch '^(\S+?)\s*/\s*(\d{1,3})(?:\s+(?:via\s+)?(\S+))?$') {
+            throw "Extra address '$trimmed' must look like 10.0.0.51/24, or 10.0.0.51/24 via 10.0.0.1 to give it a gateway."
+        }
+        $addresses += [pscustomobject]@{
+            IPAddress = $Matches[1]
+            PrefixLength = $Matches[2]
+            Gateway = if ($Matches[3]) { $Matches[3] } else { "" }
+        }
+    }
+
+    return @($addresses)
+}
+
+function ConvertTo-AdditionalAddressText {
+    param($Addresses)
+
+    $lines = @()
+    foreach ($address in @($Addresses | Where-Object { $null -ne $_ })) {
+        $ip = ([string](Get-ProfileProperty -ProfileData $address -Name "IPAddress" -DefaultValue "")).Trim()
+        if ([string]::IsNullOrWhiteSpace($ip)) { continue }
+        $line = "$ip/$([string](Get-ProfileProperty -ProfileData $address -Name "PrefixLength" -DefaultValue "24"))"
+        $gateway = ([string](Get-ProfileProperty -ProfileData $address -Name "Gateway" -DefaultValue "")).Trim()
+        if ($gateway) { $line += " via $gateway" }
+        $lines += $line
+    }
+
+    return ($lines -join "`r`n")
+}
+
+function Normalize-AdditionalAddressList {
+    param(
+        $Addresses,
+        [string]$MainAddress = ""
+    )
+
+    # Profiles saved before extra addresses existed have none.
+    if ($null -eq $Addresses) {
+        return [pscustomobject]@{ IsValid = $true; Addresses = @(); Message = "" }
+    }
+    if ($Addresses -is [string]) {
+        try {
+            $Addresses = ConvertFrom-AdditionalAddressText -Text $Addresses
+        } catch {
+            return [pscustomobject]@{ IsValid = $false; Addresses = @(); Message = $_.Exception.Message }
+        }
+    }
+
+    $errors = @()
+    $normalized = @()
+    $seen = @(([string]$MainAddress).Trim() | Where-Object { $_ })
+    foreach ($entry in @($Addresses | Where-Object { $null -ne $_ })) {
+        $ip = ([string](Get-ProfileProperty -ProfileData $entry -Name "IPAddress" -DefaultValue "")).Trim()
+        $prefixText = ([string](Get-ProfileProperty -ProfileData $entry -Name "PrefixLength" -DefaultValue "24")).Trim()
+        $gateway = ([string](Get-ProfileProperty -ProfileData $entry -Name "Gateway" -DefaultValue "")).Trim()
+        $prefix = 0
+
+        if (-not (Test-ValidIPv4Address -IP $ip)) {
+            $errors += "Extra address '$ip' isn't a valid IPv4 address."
+            continue
+        }
+        if (-not [int]::TryParse($prefixText, [ref]$prefix) -or -not (Test-ValidIPv4PrefixLength -PrefixLength $prefix)) {
+            $errors += "Extra address $ip needs a prefix length from 1 to 32."
+            continue
+        }
+        if ($gateway -and -not (Test-ValidIPv4Address -IP $gateway)) {
+            $errors += "The gateway for extra address $ip isn't a valid IPv4 address."
+            continue
+        }
+        if ($seen -contains $ip) {
+            $errors += "$ip is listed more than once."
+            continue
+        }
+        $seen += $ip
+        $normalized += [pscustomobject]@{ IPAddress = $ip; PrefixLength = $prefix; Gateway = $gateway }
+    }
+
+    return [pscustomobject]@{
+        IsValid = ($errors.Count -eq 0)
+        Addresses = $normalized
+        Message = ($errors -join " ")
+    }
+}
+
 function Get-ProfileValidationResult {
     param([pscustomobject]$ProfileData)
 
@@ -12754,7 +12915,13 @@ function Get-ProfileValidationResult {
         }
     }
 
-    $primaryDns = ([string](Get-ProfileProperty -ProfileData $ProfileData -Name "PrimaryDNS" -DefaultValue "")).Trim()
+    $additionalInput = Get-ProfileProperty -ProfileData $ProfileData -Name "AdditionalAddresses" -DefaultValue $null
+    $additionalValidation = Normalize-AdditionalAddressList -Addresses $additionalInput -MainAddress $(if ($useDhcp) { "" } else { $ipAddress })
+    if (-not $additionalValidation.IsValid) {
+        $errors += $additionalValidation.Message
+    }
+
+    $primaryDns =([string](Get-ProfileProperty -ProfileData $ProfileData -Name "PrimaryDNS" -DefaultValue "")).Trim()
     $secondaryDns = ([string](Get-ProfileProperty -ProfileData $ProfileData -Name "SecondaryDNS" -DefaultValue "")).Trim()
     if (-not $useDnsAutomatic) {
         if (-not (Test-ValidIP -IP $primaryDns)) {
@@ -12838,6 +13005,7 @@ function Get-ProfileValidationResult {
         SubnetMask = $subnetMask
         Gateway = $gateway
         PrefixLength = if ($useDhcp) { "" } else { [string]$prefix }
+        AdditionalAddresses = [object[]]@($additionalValidation.Addresses)
         UseDHCPForDNS = $useDnsAutomatic
         PrimaryDNS = $primaryDns
         SecondaryDNS = $secondaryDns
@@ -14305,6 +14473,7 @@ function Load-ProfileToEditor {
     $script:txtProfileSubnet.Text = $profile.SubnetMask
     $script:txtProfileGateway.Text = $profile.Gateway
     $script:txtProfilePrefix.Text = $profile.PrefixLength
+    $script:txtProfileExtraAddresses.Text = ConvertTo-AdditionalAddressText -Addresses $profile.AdditionalAddresses
     $script:chkProfileDnsDHCP.IsChecked = $profile.UseDHCPForDNS
     $script:txtProfileDns1.Text = $profile.PrimaryDNS
     $script:txtProfileDns2.Text = $profile.SecondaryDNS
@@ -14351,6 +14520,7 @@ function Save-Profile {
         SubnetMask = $script:txtProfileSubnet.Text
         Gateway = $script:txtProfileGateway.Text
         PrefixLength = $script:txtProfilePrefix.Text
+        AdditionalAddresses = $script:txtProfileExtraAddresses.Text
         UseDHCPForDNS = $script:chkProfileDnsDHCP.IsChecked
         PrimaryDNS = $script:txtProfileDns1.Text
         SecondaryDNS = $script:txtProfileDns2.Text
@@ -15178,7 +15348,11 @@ function Show-ProfileDiff {
     Add-DiffLine -Label "IP Address" -CurrentValue (@($currentAddresses | ForEach-Object { $_.IPAddress }) -join ", ") -TargetValue $(if ($script:chkProfileDHCP.IsChecked) { "Automatic" } else { $script:txtProfileIP.Text.Trim() })
     Add-DiffLine -Label "Prefix" -CurrentValue (@($currentAddresses | ForEach-Object { $_.PrefixLength }) -join ", ") -TargetValue $(if ($script:chkProfileDHCP.IsChecked) { "Automatic" } else { $script:txtProfilePrefix.Text.Trim() })
     Add-DiffLine -Label "Gateway" -CurrentValue $(if ($currentGateway) { $currentGateway.NextHop } else { "" }) -TargetValue $(if ($script:chkProfileDHCP.IsChecked) { "Automatic" } else { $script:txtProfileGateway.Text.Trim() })
-    foreach ($removed in @(Get-AddressRemovalList -Adapter $adapter -Target ([pscustomobject]@{ UseDHCP = [bool]$script:chkProfileDHCP.IsChecked; IPAddress = $script:txtProfileIP.Text.Trim(); ConfigureIPv6 = $false }))) {
+    $targetExtras = Normalize-AdditionalAddressList -Addresses $script:txtProfileExtraAddresses.Text
+    $currentExtras = @($currentAddresses | Where-Object { $_.PrefixOrigin -eq "Manual" } | Select-Object -Skip $(if ($currentIpMode -eq "DHCP") { 0 } else { 1 }) | ForEach-Object { "$($_.IPAddress)/$($_.PrefixLength)" })
+    $targetExtraText = if ($targetExtras.IsValid) { @($targetExtras.Addresses | ForEach-Object { "$($_.IPAddress)/$($_.PrefixLength)" }) -join ", " } else { $targetExtras.Message }
+    Add-DiffLine -Label "Extra Addresses" -CurrentValue ($currentExtras -join ", ") -TargetValue $targetExtraText
+    foreach ($removed in @(Get-AddressRemovalList -Adapter $adapter -Target ([pscustomobject]@{ UseDHCP = [bool]$script:chkProfileDHCP.IsChecked; IPAddress = $script:txtProfileIP.Text.Trim(); AdditionalAddresses = @($targetExtras.Addresses); ConfigureIPv6 = $false }))) {
         $script:profileDiffLines += "[remove] IP Address: $removed"
     }
     Add-DiffLine -Label "DNS Mode" -CurrentValue $currentDnsMode -TargetValue $targetDnsMode
@@ -19121,6 +19295,7 @@ $btnNewProfile.Add_Click({
     $script:txtProfileSubnet.Text = "255.255.255.0"
     $script:txtProfileGateway.Text = ""
     $script:txtProfilePrefix.Text = "24"
+    $script:txtProfileExtraAddresses.Text = ""
     $script:chkProfileDnsDHCP.IsChecked = $true
     $script:txtProfileDns1.Text = ""
     $script:txtProfileDns2.Text = ""
