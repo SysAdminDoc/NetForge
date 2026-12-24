@@ -335,6 +335,18 @@
     "status.selectAdapter": "Select an adapter",
     "status.notConfigured": "Not configured",
     "badge.saved": "Saved",
-    "badge.new": "New"
+    "badge.new": "New",
+    "checkbox.timedRevert": "Revert in 60 seconds",
+    "button.keepChanges": "Keep changes",
+    "button.revertNow": "Revert now",
+    "snapshot.labelFormat": "{0}, {1}, before {2}",
+    "timedRevert.countdownFormat": "Your network change will be undone in {0} seconds unless you keep it.",
+    "timedRevert.alreadyRunning": "A revert is already counting down. It still puts back the state from before the earlier change.",
+    "timedRevert.noSnapshot": "The change was made, but the earlier state couldn't be saved, so it won't be undone automatically.",
+    "timedRevert.noTask": "Keep NetForge open until the countdown ends. Windows couldn't schedule the revert, so it runs only while NetForge is open or the next time it starts.",
+    "timedRevert.kept": "Changes kept.",
+    "timedRevert.alreadyDone": "The change had already been undone.",
+    "timedRevert.reverted": "The change was undone.",
+    "timedRevert.tooltip": "Undo IP, DNS, profile and route changes made in this window after 60 seconds unless you keep them. It still runs if NetForge closes."
   }
 }

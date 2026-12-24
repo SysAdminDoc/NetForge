@@ -335,6 +335,18 @@
     "status.selectAdapter": "Seleccione un adaptador",
     "status.notConfigured": "No configurado",
     "badge.saved": "Guardado",
-    "badge.new": "Nuevo"
+    "badge.new": "Nuevo",
+    "checkbox.timedRevert": "Revertir en 60 segundos",
+    "button.keepChanges": "Conservar cambios",
+    "button.revertNow": "Revertir ahora",
+    "snapshot.labelFormat": "{0}, {1}, antes de {2}",
+    "timedRevert.countdownFormat": "El cambio de red se deshará en {0} segundos si no lo conservas.",
+    "timedRevert.alreadyRunning": "Ya hay una reversión en cuenta atrás. Sigue restaurando el estado de antes del cambio anterior.",
+    "timedRevert.noSnapshot": "El cambio se aplicó, pero no se pudo guardar el estado anterior, así que no se deshará solo.",
+    "timedRevert.noTask": "Deja NetForge abierto hasta que termine la cuenta atrás. Windows no pudo programar la reversión, así que solo se hará con NetForge abierto o la próxima vez que se inicie.",
+    "timedRevert.kept": "Cambios conservados.",
+    "timedRevert.alreadyDone": "El cambio ya se había deshecho.",
+    "timedRevert.reverted": "El cambio se deshizo.",
+    "timedRevert.tooltip": "Deshace los cambios de IP, DNS, perfil y rutas hechos en esta ventana a los 60 segundos si no los conservas. Funciona aunque NetForge se cierre."
   }
 }

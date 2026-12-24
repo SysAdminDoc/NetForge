@@ -16,6 +16,7 @@
 param(
     [string]$ApplyProfile = "",
     [string]$AdapterName = "",
+    [string]$RestoreSnapshot = "",
     [switch]$Silent,
     [switch]$Debug
 )
@@ -38,7 +39,7 @@ if (-not $isAdmin) {
             return $text
         }
 
-        $cliMode = -not [string]::IsNullOrWhiteSpace($ApplyProfile)
+        $cliMode = -not [string]::IsNullOrWhiteSpace($ApplyProfile) -or -not [string]::IsNullOrWhiteSpace($RestoreSnapshot)
         $arguments = @(
             "-NoProfile",
             "-ExecutionPolicy",
@@ -53,6 +54,10 @@ if (-not $isAdmin) {
         if (-not [string]::IsNullOrWhiteSpace($AdapterName)) {
             $arguments += "-AdapterName"
             $arguments += (ConvertTo-ElevationArgument -Value $AdapterName)
+        }
+        if (-not [string]::IsNullOrWhiteSpace($RestoreSnapshot)) {
+            $arguments += "-RestoreSnapshot"
+            $arguments += (ConvertTo-ElevationArgument -Value $RestoreSnapshot)
         }
         if ($Silent) { $arguments += "-Silent" }
         if ($Debug) { $arguments += "-Debug" }
@@ -161,6 +166,7 @@ $script:ProfilesPath = $script:DefaultProfilesPath
 $script:LogsPath = Join-Path $script:ConfigPath "Logs"
 $script:SettingsFile = Join-Path $script:ConfigPath "settings.json"
 $script:ScriptRoot = if ($PSScriptRoot) { $PSScriptRoot } elseif ($MyInvocation.MyCommand.Path) { Split-Path -Parent $MyInvocation.MyCommand.Path } else { (Get-Location).Path }
+$script:ScriptFilePath = if ($PSCommandPath) { $PSCommandPath } else { [string]$MyInvocation.MyCommand.Path }
 $script:LibraryPath = Join-Path $script:ScriptRoot "lib"
 # SHA256 of each bundled library; lib\dependencies.json lists the same values.
 $script:BundledLibraryHashes = @{
@@ -247,6 +253,15 @@ $script:NativeTypeUnavailable = $false
 # A run at or before this time is done or was missed while NetForge was closed.
 $script:LastScheduledRunTime = Get-Date
 $script:LastNetworkSnapshot = $null
+$script:LastNetworkSnapshotPath = ""
+$script:SnapshotsPath = Join-Path $script:ConfigPath "snapshots"
+$script:SnapshotKeepCount = 10
+$script:PendingRevertPath = Join-Path $script:ConfigPath "pending-revert.json"
+$script:TimedRevertTaskName = "NetForge Timed Revert"
+$script:TimedRevertSeconds = 60
+$script:TimedRevertEnabled = $false
+$script:TimedRevertTimer = $null
+$script:TimedRevertDeadline = [datetime]::MinValue
 $script:NetworkChangeRunning = $false
 $script:NetworkApplyNotes = @()
 $script:LastProfileLoadWarnings = @()
@@ -363,6 +378,10 @@ $script:AccessibilityNames = @{
     btnReleaseIP = "Release IP address"
     btnRenewIP = "Renew IP address"
     btnRestoreNetworkState = "Restore last network state"
+    cmbNetworkSnapshots = "Saved network state to restore"
+    chkTimedRevert = "Undo the change after 60 seconds unless kept"
+    btnKeepChanges = "Keep network changes"
+    btnRevertNow = "Undo network changes now"
     chkDiagnosticsPrivacyMode = "Redact diagnostics export"
     btnExportDiagnostics = "Export diagnostics"
     btnCheckRelease = "Check latest GitHub release"
@@ -444,13 +463,13 @@ $script:AccessibilityNames = @{
 $script:AccessibilityTabOrder = @(
     "lstAdapters", "cmbUiTheme", "chkCompactMode", "btnRefresh", "btnShowPublicIP", "chkAdvancedAdapters", "btnEnableAdapter", "btnDisableAdapter",
     "txtInterfaceMetric", "chkMetricIPv4", "chkMetricIPv6", "btnApplyMetric", "btnAutoMetric", "btnIPv4FirstMetric", "btnIPv6FirstMetric",
-    "rbDHCP", "rbStatic", "txtIPAddress", "txtSubnet", "txtGateway", "txtPrefix", "chkConfigureIPv6Address", "txtIPv6Address", "txtIPv6Prefix", "txtIPv6Gateway", "btnApplyIP",
+    "rbDHCP", "rbStatic", "txtIPAddress", "txtSubnet", "txtGateway", "txtPrefix", "chkConfigureIPv6Address", "txtIPv6Address", "txtIPv6Prefix", "txtIPv6Gateway", "chkTimedRevert", "btnApplyIP",
     "rbDnsDHCP", "rbDnsPreset", "rbDnsCustom", "txtDnsSearch", "cmbDnsCategory", "lstDnsPresets", "btnApplyDns", "btnDnsBenchmark",
     "lstProfiles", "btnNewProfile", "btnDeleteProfile", "btnExportProfileQr", "btnImportProfileQr", "btnChooseProfileStore", "btnUseOneDriveProfileStore", "btnRevertProfileStore", "btnProfileStoreHealth",
     "txtProfileName", "chkProfileAutoApply", "txtProfileMatchSsid", "txtProfileGatewayMac", "btnCaptureProfileMatch", "txtProfileMatchNetworkId", "txtProfilePriority", "chkProfileMatchAll",
     "chkProfileSchedule", "txtProfileScheduleTime", "txtProfileScheduleDays", "chkProfileNetworkCategory", "cmbProfileNetworkCategory", "chkProfileProxy", "chkProfilePrinter", "chkProfileMappedDrives", "chkProfileDisconnectOtherDrives",
     "btnSaveProfile", "btnProfileDiff", "btnApplyProfile", "btnRefreshAutoApply",
-    "btnFlushDns", "btnRestoreNetworkState", "chkDiagnosticsPrivacyMode", "btnExportDiagnostics", "btnCheckRelease", "cmbLocaleSelector", "btnSaveLocale", "btnRefreshCapabilities", "txtRdpTarget", "txtRdpProfileName", "txtRdpAdapterName", "btnLaunchRdpProfile", "btnRevertRdpProfile",
+    "btnFlushDns", "cmbNetworkSnapshots", "btnRestoreNetworkState", "chkDiagnosticsPrivacyMode", "btnExportDiagnostics", "btnCheckRelease", "cmbLocaleSelector", "btnSaveLocale", "btnRefreshCapabilities", "txtRdpTarget", "txtRdpProfileName", "txtRdpAdapterName", "btnLaunchRdpProfile", "btnRevertRdpProfile",
     "txtAppRoutingProgram", "btnBrowseAppRoutingProgram", "cmbAppRoutingInterface", "btnApplyAppRouting", "btnRemoveAppRouting", "btnRefreshAppRouting", "lstAppRoutingRules",
     "txtPingTarget", "btnPing", "btnTraceroute", "btnMtrTrace", "btnPortScan", "btnReachabilityWizard", "btnPacketCapture", "btnCableDiagnostics", "btnNslookup", "btnRdapLookup", "txtPacketCaptureKeep", "btnOpenCaptureFolder",
     "txtRouteDestination", "txtRouteNextHop", "txtRouteMetric", "btnAddStaticRoute", "btnRemoveStaticRoute", "btnRefreshStaticRoutes", "lstStaticRoutes",
@@ -775,6 +794,9 @@ if (Test-Path -LiteralPath $script:SettingsFile) {
         }
         if ($null -ne $settings.CompactMode) {
             $script:CompactModeEnabled = ([string]$settings.CompactMode).Trim() -match '^(1|true|yes|on|enabled)$'
+        }
+        if ($null -ne $settings.TimedRevert) {
+            $script:TimedRevertEnabled = ([string]$settings.TimedRevert).Trim() -match '^(1|true|yes|on|enabled)$'
         }
         $lookupSwitches = Resolve-EndpointLookupSwitches -Settings $settings
         $script:PublicIpLookupEnabled = [bool]$lookupSwitches.PublicIpLookupEnabled
@@ -1904,6 +1926,7 @@ function Apply-Localization {
             <RowDefinition Height="*"/>
             <RowDefinition Height="Auto"/>
             <RowDefinition Height="Auto"/>
+            <RowDefinition Height="Auto"/>
         </Grid.RowDefinitions>
 
         <!-- Header -->
@@ -2274,6 +2297,7 @@ function Apply-Localization {
 
                                 <!-- Apply Button -->
                                 <StackPanel Orientation="Horizontal" HorizontalAlignment="Right">
+                                    <CheckBox x:Name="chkTimedRevert" Content="Revert in 60 seconds" Style="{StaticResource ModernCheckBox}" VerticalAlignment="Center" Margin="0,0,16,0"/>
                                     <Button x:Name="btnApplyIP" Content="Apply IP Configuration" Style="{StaticResource PrimaryButton}" Padding="24,12"/>
                                 </StackPanel>
                             </StackPanel>
@@ -2936,6 +2960,7 @@ function Apply-Localization {
                                         <Button x:Name="btnFlushDns" Content="Flush DNS Cache" Style="{StaticResource ModernButton}" Margin="0,0,12,12"/>
                                         <Button x:Name="btnReleaseIP" Content="Release IP" Style="{StaticResource ModernButton}" Margin="0,0,12,12"/>
                                         <Button x:Name="btnRenewIP" Content="Renew IP" Style="{StaticResource ModernButton}" Margin="0,0,12,12"/>
+                                        <ComboBox x:Name="cmbNetworkSnapshots" Width="340" Style="{StaticResource ModernComboBox}" Margin="0,0,8,12" VerticalAlignment="Center"/>
                                         <Button x:Name="btnRestoreNetworkState" Content="Restore Last Network State" Style="{StaticResource ModernButton}" Margin="0,0,12,12" IsEnabled="False"/>
                                         <CheckBox x:Name="chkDiagnosticsPrivacyMode" Content="Redact Bundle" Style="{StaticResource ModernCheckBox}" IsChecked="True" Margin="0,0,12,12" VerticalAlignment="Center"/>
                                         <Button x:Name="btnExportDiagnostics" Content="Export Diagnostics" Style="{StaticResource ModernButton}" Margin="0,0,12,12"/>
@@ -3472,8 +3497,17 @@ function Apply-Localization {
             </DockPanel>
         </Border>
 
+        <!-- Timed Revert -->
+        <Border x:Name="pnlTimedRevert" Grid.Row="4" Background="{DynamicResource BgTertiaryBrush}" BorderBrush="{DynamicResource AccentOrangeBrush}" BorderThickness="0,1,0,0" Padding="16,10" Visibility="Collapsed">
+            <DockPanel>
+                <Button x:Name="btnRevertNow" DockPanel.Dock="Right" Content="Revert now" Style="{StaticResource ModernButton}" Margin="8,0,0,0"/>
+                <Button x:Name="btnKeepChanges" DockPanel.Dock="Right" Content="Keep changes" Style="{StaticResource PrimaryButton}" Margin="16,0,0,0"/>
+                <TextBlock x:Name="txtTimedRevert" FontSize="12" Foreground="{DynamicResource TextPrimaryBrush}" TextWrapping="Wrap" VerticalAlignment="Center"/>
+            </DockPanel>
+        </Border>
+
         <!-- Status Bar -->
-        <Border Grid.Row="4" Background="{DynamicResource BgSecondaryBrush}" BorderBrush="{DynamicResource BorderBrush}" BorderThickness="0,1,0,0" Padding="16,10">
+        <Border Grid.Row="5" Background="{DynamicResource BgSecondaryBrush}" BorderBrush="{DynamicResource BorderBrush}" BorderThickness="0,1,0,0" Padding="16,10">
             <Grid>
                 <Grid.ColumnDefinitions>
                     <ColumnDefinition Width="*"/>
@@ -4201,6 +4235,17 @@ function Get-AdapterNetworkSnapshot {
             }
         })
 
+    # Routes a person added for other networks. Windows lists a saved route once per store.
+    $staticRoutes = @(Get-NetRoute -InterfaceIndex $Adapter.ifIndex -ErrorAction SilentlyContinue |
+        Where-Object { $_.DestinationPrefix -notin @("0.0.0.0/0", "::/0") -and (Test-ManualRouteRow -Route $_) } |
+        ForEach-Object {
+            [pscustomobject]@{
+                DestinationPrefix = [string]$_.DestinationPrefix
+                NextHop = [string]$_.NextHop
+                RouteMetric = $_.RouteMetric
+            }
+        } | Sort-Object DestinationPrefix, NextHop -Unique)
+
     $staticDnsServers = @()
     $staticDnsServers += Get-StaticDnsServersFromRegistry -Adapter $Adapter -AddressFamily IPv4
     $staticDnsServers += Get-StaticDnsServersFromRegistry -Adapter $Adapter -AddressFamily IPv6
@@ -4222,11 +4267,13 @@ function Get-AdapterNetworkSnapshot {
         Reason = $Reason
         InterfaceIndex = $Adapter.ifIndex
         InterfaceAlias = $Adapter.Name
+        InterfaceGuid = [string]$Adapter.InterfaceGuid
         Dhcp = [string]$ipInterface.Dhcp
         IPv4Addresses = $addresses
         DefaultRoutes = $routes
         IPv6Addresses = $ipv6Addresses
         IPv6DefaultRoutes = $ipv6Routes
+        StaticRoutes = $staticRoutes
         DnsAutomatic = ($staticDnsServers.Count -eq 0)
         StaticDnsServers = $staticDnsServers
         EffectiveDnsServers = $effectiveDnsServers
@@ -4239,9 +4286,128 @@ function Get-AdapterNetworkSnapshot {
     }
 }
 
+function Get-SnapshotFileKey {
+    param(
+        [string]$InterfaceGuid,
+        $InterfaceIndex
+    )
+
+    $key = (([string]$InterfaceGuid) -replace '[^A-Za-z0-9-]', '').ToLowerInvariant()
+    if ([string]::IsNullOrWhiteSpace($key)) {
+        $index = 0
+        [void][int]::TryParse([string]$InterfaceIndex, [ref]$index)
+        $key = "if$index"
+    }
+    return $key
+}
+
+function Save-NetworkSnapshotFile {
+    param(
+        [pscustomobject]$Snapshot,
+        [string]$Directory = $script:SnapshotsPath,
+        [int]$KeepCount = $script:SnapshotKeepCount
+    )
+
+    if (-not (Test-Path -LiteralPath $Directory)) {
+        New-Item -Path $Directory -ItemType Directory -Force | Out-Null
+    }
+
+    # The name sorts by capture time, so the newest files per adapter are easy to keep.
+    $captured = Get-Date
+    $parsedTime = [datetime]::MinValue
+    if ([datetime]::TryParse([string]$Snapshot.CapturedAt, [System.Globalization.CultureInfo]::InvariantCulture, [System.Globalization.DateTimeStyles]::RoundtripKind, [ref]$parsedTime)) {
+        $captured = $parsedTime
+    }
+    $key = Get-SnapshotFileKey -InterfaceGuid $Snapshot.InterfaceGuid -InterfaceIndex $Snapshot.InterfaceIndex
+    $stamp = $captured.ToUniversalTime().ToString("yyyyMMddHHmmssfff")
+    $filePath = Join-Path $Directory "$key.$stamp.$([guid]::NewGuid().ToString('N').Substring(0, 8)).json"
+    $tempPath = "$filePath.tmp"
+
+    try {
+        $json = ConvertTo-Json -InputObject $Snapshot -Depth 8
+        [System.IO.File]::WriteAllText($tempPath, $json, (New-Object System.Text.UTF8Encoding($false)))
+        # A rename on the same drive, so a crash leaves either no file or a whole one.
+        [System.IO.File]::Move($tempPath, $filePath)
+    } finally {
+        if (Test-Path -LiteralPath $tempPath) {
+            Remove-Item -LiteralPath $tempPath -Force -ErrorAction SilentlyContinue
+        }
+    }
+
+    Get-ChildItem -LiteralPath $Directory -Filter "$key.*.json" -File -ErrorAction SilentlyContinue |
+        Sort-Object Name -Descending |
+        Select-Object -Skip ([Math]::Max(1, $KeepCount)) |
+        Remove-Item -Force -ErrorAction SilentlyContinue
+
+    return $filePath
+}
+
+function Read-NetworkSnapshotFile {
+    param([string]$Path)
+
+    $snapshot = Read-TextFile -Path $Path | ConvertFrom-Json
+    if ($null -eq $snapshot -or $null -eq $snapshot.PSObject.Properties["InterfaceIndex"]) {
+        throw "$([System.IO.Path]::GetFileName($Path)) isn't a saved network state."
+    }
+    return $snapshot
+}
+
+function Get-NetworkSnapshotFiles {
+    param([string]$Directory = $script:SnapshotsPath)
+
+    if ([string]::IsNullOrWhiteSpace($Directory) -or -not (Test-Path -LiteralPath $Directory)) { return @() }
+
+    $entries = @()
+    foreach ($file in @(Get-ChildItem -LiteralPath $Directory -Filter "*.json" -File -ErrorAction SilentlyContinue)) {
+        if ($file.Name -notmatch '^([a-z0-9-]+)\.(\d{17})\.[0-9a-f]+\.json$') { continue }
+        $key = $Matches[1]
+        $stamp = $Matches[2]
+        try {
+            $snapshot = Read-NetworkSnapshotFile -Path $file.FullName
+        } catch {
+            continue
+        }
+        $entries += [pscustomobject]@{ Path = $file.FullName; Key = $key; Stamp = $stamp; Snapshot = $snapshot }
+    }
+    return @($entries | Sort-Object Stamp -Descending)
+}
+
+function Format-NetworkSnapshotLabel {
+    param($Entry)
+
+    $when = [string]$Entry.Snapshot.CapturedAt
+    $parsedTime = [datetime]::MinValue
+    if ([datetime]::TryParse($when, [System.Globalization.CultureInfo]::InvariantCulture, [System.Globalization.DateTimeStyles]::RoundtripKind, [ref]$parsedTime)) {
+        $when = $parsedTime.ToLocalTime().ToString("g")
+    }
+    $alias = [string]$Entry.Snapshot.InterfaceAlias
+    if ([string]::IsNullOrWhiteSpace($alias)) { $alias = "#$($Entry.Snapshot.InterfaceIndex)" }
+    $format = Get-UiString -Key "snapshot.labelFormat" -DefaultValue "{0}, {1}, before {2}"
+    return ($format -f $alias, $when, [string]$Entry.Snapshot.Reason)
+}
+
 function Show-RestoreSnapshotButtonState {
+    param([string]$SelectPath = "")
+
+    if ($script:cmbNetworkSnapshots) {
+        if ([string]::IsNullOrWhiteSpace($SelectPath) -and $script:cmbNetworkSnapshots.SelectedItem) {
+            $SelectPath = [string]$script:cmbNetworkSnapshots.SelectedItem.Tag
+        }
+        $script:cmbNetworkSnapshots.Items.Clear()
+        foreach ($entry in @(Get-NetworkSnapshotFiles)) {
+            $item = New-Object System.Windows.Controls.ComboBoxItem
+            $item.Content = Format-NetworkSnapshotLabel -Entry $entry
+            $item.Tag = $entry.Path
+            [void]$script:cmbNetworkSnapshots.Items.Add($item)
+            if ($entry.Path -eq $SelectPath) { $script:cmbNetworkSnapshots.SelectedItem = $item }
+        }
+        if ($null -eq $script:cmbNetworkSnapshots.SelectedItem -and $script:cmbNetworkSnapshots.Items.Count -gt 0) {
+            $script:cmbNetworkSnapshots.SelectedIndex = 0
+        }
+    }
     if ($script:btnRestoreNetworkState) {
-        $script:btnRestoreNetworkState.IsEnabled = ($null -ne $script:LastNetworkSnapshot)
+        $hasSaved = $script:cmbNetworkSnapshots -and $script:cmbNetworkSnapshots.Items.Count -gt 0
+        $script:btnRestoreNetworkState.IsEnabled = ($null -ne $script:LastNetworkSnapshot) -or $hasSaved
     }
 }
 
@@ -4395,11 +4561,49 @@ function Set-AdapterStaticAddresses {
         Remove-NetIPAddress -Confirm:$false -ErrorAction SilentlyContinue
 }
 
+function Set-AdapterStaticRoutes {
+    param(
+        [int]$InterfaceIndex,
+        [object[]]$Routes
+    )
+
+    # Only routes a person added are touched. Default gateways are restored with the addresses.
+    $Routes = @($Routes | Where-Object { $null -ne $_ })
+    $current = @(Get-NetRoute -InterfaceIndex $InterfaceIndex -ErrorAction SilentlyContinue |
+        Where-Object { $_.DestinationPrefix -notin @("0.0.0.0/0", "::/0") -and (Test-ManualRouteRow -Route $_) })
+
+    foreach ($route in $Routes) {
+        $existing = $current | Where-Object { $_.DestinationPrefix -eq $route.DestinationPrefix -and $_.NextHop -eq $route.NextHop } | Select-Object -First 1
+        if ($existing) {
+            if ($null -ne $route.RouteMetric -and [int]$existing.RouteMetric -ne [int]$route.RouteMetric) {
+                Set-NetRoute -InterfaceIndex $InterfaceIndex -DestinationPrefix $route.DestinationPrefix -NextHop $route.NextHop -RouteMetric $route.RouteMetric -Confirm:$false -ErrorAction SilentlyContinue
+            }
+            continue
+        }
+        $routeParams = @{ InterfaceIndex = $InterfaceIndex; DestinationPrefix = $route.DestinationPrefix; NextHop = $route.NextHop; ErrorAction = "Stop" }
+        if ($null -ne $route.RouteMetric) { $routeParams.RouteMetric = [int]$route.RouteMetric }
+        $null = New-NetRoute @routeParams
+    }
+
+    $wanted = @($Routes | ForEach-Object { "$($_.DestinationPrefix)|$($_.NextHop)" })
+    $current | Where-Object { "$($_.DestinationPrefix)|$($_.NextHop)" -notin $wanted } |
+        Remove-NetRoute -Confirm:$false -ErrorAction SilentlyContinue
+}
+
 function Register-LastNetworkSnapshot {
     param([pscustomobject]$Snapshot)
 
     $script:LastNetworkSnapshot = $Snapshot
-    Show-RestoreSnapshotButtonState
+    $script:LastNetworkSnapshotPath = ""
+    # On disk, so the state can still be put back after NetForge closes or the PC restarts.
+    if (-not [string]::IsNullOrWhiteSpace($script:SnapshotsPath)) {
+        try {
+            $script:LastNetworkSnapshotPath = Save-NetworkSnapshotFile -Snapshot $Snapshot
+        } catch {
+            Write-OperationLog -Action "Save network snapshot" -Result "Failed" -Detail $_.Exception.Message
+        }
+    }
+    Show-RestoreSnapshotButtonState -SelectPath $script:LastNetworkSnapshotPath
 }
 
 function Get-NetworkSnapshotRestorePlan {
@@ -4470,6 +4674,28 @@ function Get-NetworkSnapshotRestorePlan {
         }
     }
 
+    # Snapshots taken before routes were saved don't have the list, and their routes stay as they are.
+    $staticRoutes = @()
+    foreach ($route in @($Snapshot.StaticRoutes | Where-Object { $null -ne $_ })) {
+        $destination = ([string]$route.DestinationPrefix).Trim()
+        if ($destination -notmatch '^(.+)/(\d{1,3})$') { continue }
+        $destinationAddress = $Matches[1]
+        $destinationLength = [int]$Matches[2]
+        if ($destinationLength -eq 0) { continue }
+        $nextHop = ([string]$route.NextHop).Trim()
+        if ($destinationAddress.Contains(":")) {
+            if (-not (Test-ValidIPv6Address -IP $destinationAddress) -or $destinationLength -gt 128 -or -not (Test-ValidIPv6Address -IP $nextHop)) { continue }
+        } elseif (-not (Test-ValidIPv4Address -IP $destinationAddress) -or $destinationLength -gt 32 -or -not (Test-ValidIPv4Address -IP $nextHop)) {
+            continue
+        }
+        $routeMetric = $null
+        $parsedMetric = 0
+        if ($null -ne $route.RouteMetric -and [int]::TryParse([string]$route.RouteMetric, [ref]$parsedMetric)) {
+            $routeMetric = $parsedMetric
+        }
+        $staticRoutes += [pscustomobject]@{ DestinationPrefix = $destination; NextHop = $nextHop; RouteMetric = $routeMetric }
+    }
+
     $dnsServers = @($Snapshot.StaticDnsServers | Where-Object { Test-ValidIP $_ } | Select-Object -Unique)
     $resetDns = [bool]$Snapshot.DnsAutomatic -or $dnsServers.Count -eq 0
 
@@ -4477,6 +4703,9 @@ function Get-NetworkSnapshotRestorePlan {
         IsValid = $true
         Message = ""
         InterfaceIndex = $interfaceIndex
+        InterfaceGuid = [string]$Snapshot.InterfaceGuid
+        RestoreStaticRoutes = ($null -ne $Snapshot.PSObject.Properties["StaticRoutes"])
+        StaticRoutes = $staticRoutes
         DhcpEnabled = ([string]$Snapshot.Dhcp -eq "Enabled")
         IPv4Addresses = $ipv4Addresses
         IPv4DefaultRoutes = $ipv4Routes
@@ -4497,6 +4726,11 @@ function Restore-NetworkSnapshot {
     }
 
     try {
+        # Windows can number an adapter differently after a restart. Its GUID stays the same.
+        if (-not [string]::IsNullOrWhiteSpace($plan.InterfaceGuid)) {
+            $sameAdapter = @(Get-NetAdapter -IncludeHidden -ErrorAction SilentlyContinue | Where-Object { [string]$_.InterfaceGuid -eq $plan.InterfaceGuid }) | Select-Object -First 1
+            if ($sameAdapter) { $plan.InterfaceIndex = [int]$sameAdapter.ifIndex }
+        }
         $adapter = Get-NetAdapter -InterfaceIndex $plan.InterfaceIndex -ErrorAction Stop
 
         if ($plan.DhcpEnabled) {
@@ -4516,6 +4750,9 @@ function Restore-NetworkSnapshot {
         }
 
         Set-AdapterStaticAddresses -InterfaceIndex $plan.InterfaceIndex -AddressFamily IPv6 -Addresses $plan.IPv6Addresses -Gateways $plan.IPv6DefaultRoutes -SkipAddressCheck
+        if ($plan.RestoreStaticRoutes) {
+            Set-AdapterStaticRoutes -InterfaceIndex $plan.InterfaceIndex -Routes $plan.StaticRoutes
+        }
 
         if ($plan.ResetDns) {
             Set-DnsClientServerAddress -InterfaceIndex $plan.InterfaceIndex -ResetServerAddresses -ErrorAction Stop
@@ -4550,7 +4787,25 @@ function Invoke-RestoreLastNetworkState {
         return
     }
 
-    $result = Restore-NetworkSnapshot -Snapshot $script:LastNetworkSnapshot
+    $snapshot = $script:LastNetworkSnapshot
+    $selectedPath = if ($script:cmbNetworkSnapshots -and $script:cmbNetworkSnapshots.SelectedItem) { [string]$script:cmbNetworkSnapshots.SelectedItem.Tag } else { "" }
+    if (-not [string]::IsNullOrWhiteSpace($selectedPath)) {
+        try {
+            $snapshot = Read-NetworkSnapshotFile -Path $selectedPath
+        } catch {
+            Update-Status "Restore failed: $($_.Exception.Message)" -Type Error
+            Show-RestoreSnapshotButtonState
+            return
+        }
+    }
+
+    # A countdown still running would later put back an older state over this one.
+    if ($script:TimedRevertTimer -and $script:TimedRevertTimer.IsEnabled) {
+        Hide-TimedRevertBar
+        [void](Clear-PendingRevert)
+    }
+
+    $result = Restore-NetworkSnapshot -Snapshot $snapshot
     if ($result.Restored) {
         Update-Status $result.Message -Type Success
         Start-OneShotTimer -DelayMilliseconds 500 -Command "Update-AdapterDisplay"
@@ -4560,12 +4815,305 @@ function Invoke-RestoreLastNetworkState {
     }
 }
 
+function Write-PendingRevertRecord {
+    param(
+        [string]$SnapshotPath,
+        [datetime]$Deadline,
+        [string]$PendingPath = $script:PendingRevertPath
+    )
+
+    $record = [ordered]@{
+        Version = 1
+        SnapshotPath = $SnapshotPath
+        SnapshotSha256 = Get-FileSha256 -Path $SnapshotPath
+        Deadline = $Deadline.ToUniversalTime().ToString("o")
+        TaskName = $script:TimedRevertTaskName
+    }
+    $directory = Split-Path -Path $PendingPath -Parent
+    if (-not (Test-Path -LiteralPath $directory)) {
+        New-Item -Path $directory -ItemType Directory -Force | Out-Null
+    }
+    $tempPath = "$PendingPath.$([guid]::NewGuid().ToString('N')).tmp"
+    try {
+        [System.IO.File]::WriteAllText($tempPath, (ConvertTo-Json -InputObject $record -Depth 4), (New-Object System.Text.UTF8Encoding($false)))
+        if (Test-Path -LiteralPath $PendingPath) {
+            [System.IO.File]::Replace($tempPath, $PendingPath, [NullString]::Value)
+        } else {
+            [System.IO.File]::Move($tempPath, $PendingPath)
+        }
+    } finally {
+        if (Test-Path -LiteralPath $tempPath) {
+            Remove-Item -LiteralPath $tempPath -Force -ErrorAction SilentlyContinue
+        }
+    }
+}
+
+function Get-TimedRevertTaskArgument {
+    param(
+        [string]$ScriptPath,
+        [string]$ScriptSha256,
+        [string]$PendingPath
+    )
+
+    # The task checks that NetForge.ps1 is the same file that set it up before running it elevated.
+    $quotedScript = $ScriptPath.Replace("'", "''")
+    $quotedPending = $PendingPath.Replace("'", "''")
+    $command = 'if ((Get-FileHash -LiteralPath ''{0}'' -Algorithm SHA256).Hash -eq ''{1}'') {{ & ''{0}'' -RestoreSnapshot ''{2}'' -Silent; exit $LASTEXITCODE }} exit 3' -f $quotedScript, $ScriptSha256, $quotedPending
+    return "-NoProfile -NonInteractive -WindowStyle Hidden -ExecutionPolicy Bypass -Command `"$command`""
+}
+
+function Register-TimedRevertTask {
+    param(
+        [string]$PendingPath,
+        [datetime]$Deadline,
+        [string]$ScriptPath = $script:ScriptFilePath
+    )
+
+    if ([string]::IsNullOrWhiteSpace($ScriptPath) -or -not (Test-Path -LiteralPath $ScriptPath -PathType Leaf)) {
+        throw "NetForge.ps1 wasn't found, so Windows can't undo the change once NetForge is closed."
+    }
+    $argument = Get-TimedRevertTaskArgument -ScriptPath $ScriptPath -ScriptSha256 (Get-FileSha256 -Path $ScriptPath) -PendingPath $PendingPath
+    $action = New-ScheduledTaskAction -Execute "powershell.exe" -Argument $argument
+    $trigger = New-ScheduledTaskTrigger -Once -At $Deadline
+    # The current user, so the proxy, printer and drive settings go back for the right account.
+    $principal = New-ScheduledTaskPrincipal -UserId ([System.Security.Principal.WindowsIdentity]::GetCurrent().Name) -LogonType Interactive -RunLevel Highest
+    $settings = New-ScheduledTaskSettingsSet -StartWhenAvailable -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -ExecutionTimeLimit (New-TimeSpan -Minutes 10)
+    $null = Register-ScheduledTask -TaskName $script:TimedRevertTaskName -Action $action -Trigger $trigger -Principal $principal -Settings $settings -Force -ErrorAction Stop
+}
+
+function Unregister-TimedRevertTask {
+    try {
+        Unregister-ScheduledTask -TaskName $script:TimedRevertTaskName -Confirm:$false -ErrorAction Stop
+    } catch {
+        # Already gone: kept, or removed by the run that did the revert.
+        Write-OperationLog -Action "Remove timed revert task" -Result "Info" -Detail $_.Exception.Message
+    }
+}
+
+function Lock-PendingRevert {
+    param([string]$PendingPath = $script:PendingRevertPath)
+
+    # A rename succeeds for only one caller, so the window and the scheduled task can't both act on it.
+    $claimedPath = "$PendingPath.$PID.$([guid]::NewGuid().ToString('N')).claimed"
+    try {
+        [System.IO.File]::Move($PendingPath, $claimedPath)
+        return $claimedPath
+    } catch {
+        return ""
+    }
+}
+
+function Invoke-PendingRevert {
+    param(
+        [string]$PendingPath = $script:PendingRevertPath,
+        [string]$Source = "Window"
+    )
+
+    $claimedPath = Lock-PendingRevert -PendingPath $PendingPath
+    if ([string]::IsNullOrWhiteSpace($claimedPath)) {
+        return [pscustomobject]@{ Claimed = $false; Restored = $false; Message = "No timed revert was waiting." }
+    }
+
+    try {
+        Unregister-TimedRevertTask
+        $record = Read-TextFile -Path $claimedPath | ConvertFrom-Json
+        $snapshotPath = [string]$record.SnapshotPath
+        if ([string]::IsNullOrWhiteSpace($snapshotPath) -or -not (Test-Path -LiteralPath $snapshotPath -PathType Leaf)) {
+            throw "The saved network state for the timed revert is missing."
+        }
+        if ((Get-FileSha256 -Path $snapshotPath) -ne ([string]$record.SnapshotSha256).ToLowerInvariant()) {
+            throw "The saved network state changed after the timed revert was set up, so it wasn't used."
+        }
+        $result = Restore-NetworkSnapshot -Snapshot (Read-NetworkSnapshotFile -Path $snapshotPath)
+        $logResult = if ($result.Restored) { "Succeeded" } else { "Failed" }
+        Write-OperationLog -Action "Timed revert" -Result $logResult -Detail "Source=$Source; $($result.Message)"
+        return [pscustomobject]@{ Claimed = $true; Restored = [bool]$result.Restored; Message = $result.Message }
+    } catch {
+        Write-OperationLog -Action "Timed revert" -Result "Failed" -Detail "Source=$Source; $($_.Exception.Message)"
+        return [pscustomobject]@{ Claimed = $true; Restored = $false; Message = $_.Exception.Message }
+    } finally {
+        Remove-Item -LiteralPath $claimedPath -Force -ErrorAction SilentlyContinue
+    }
+}
+
+function Clear-PendingRevert {
+    param([string]$PendingPath = $script:PendingRevertPath)
+
+    $claimedPath = Lock-PendingRevert -PendingPath $PendingPath
+    if ([string]::IsNullOrWhiteSpace($claimedPath)) { return $false }
+    Unregister-TimedRevertTask
+    Remove-Item -LiteralPath $claimedPath -Force -ErrorAction SilentlyContinue
+    Write-OperationLog -Action "Timed revert" -Result "Kept" -Detail "The change was kept."
+    return $true
+}
+
+function Start-TimedRevert {
+    param([string]$SnapshotPath)
+
+    if (Test-Path -LiteralPath $script:PendingRevertPath) {
+        Update-Status (Get-UiString -Key "timedRevert.alreadyRunning" -DefaultValue "A revert is already counting down. It still puts back the state from before the earlier change.") -Type Warning
+        return $false
+    }
+    if ([string]::IsNullOrWhiteSpace($SnapshotPath) -or -not (Test-Path -LiteralPath $SnapshotPath -PathType Leaf)) {
+        Update-Status (Get-UiString -Key "timedRevert.noSnapshot" -DefaultValue "The change was made, but the earlier state couldn't be saved, so it won't be undone automatically.") -Type Error
+        return $false
+    }
+
+    $deadline = (Get-Date).AddSeconds($script:TimedRevertSeconds)
+    try {
+        Write-PendingRevertRecord -SnapshotPath $SnapshotPath -Deadline $deadline
+    } catch {
+        Write-OperationLog -Action "Timed revert" -Result "Failed" -Detail $_.Exception.Message
+        Update-Status ((Get-UiString -Key "timedRevert.noSnapshot" -DefaultValue "The change was made, but the earlier state couldn't be saved, so it won't be undone automatically.") + " $($_.Exception.Message)") -Type Error
+        return $false
+    }
+
+    $script:TimedRevertDeadline = $deadline
+    try {
+        Register-TimedRevertTask -PendingPath $script:PendingRevertPath -Deadline $deadline
+        Write-OperationLog -Action "Timed revert" -Result "Started" -Detail "Deadline=$($deadline.ToString('o')); Snapshot=$SnapshotPath"
+    } catch {
+        Write-OperationLog -Action "Timed revert task" -Result "Failed" -Detail $_.Exception.Message
+        Update-Status ((Get-UiString -Key "timedRevert.noTask" -DefaultValue "Keep NetForge open until the countdown ends. Windows couldn't schedule the revert, so it runs only while NetForge is open or the next time it starts.") + " $($_.Exception.Message)") -Type Warning
+    }
+    Show-TimedRevertBar
+    return $true
+}
+
+function Show-TimedRevertBar {
+    if ($null -eq $script:pnlTimedRevert) { return }
+    if ($null -eq $script:TimedRevertTimer) {
+        $script:TimedRevertTimer = New-Object System.Windows.Threading.DispatcherTimer
+        $script:TimedRevertTimer.Interval = [TimeSpan]::FromSeconds(1)
+        $script:TimedRevertTimer.Add_Tick({ Update-TimedRevertCountdown })
+    }
+    $script:pnlTimedRevert.Visibility = [System.Windows.Visibility]::Visible
+    $script:TimedRevertTimer.Start()
+    Update-TimedRevertCountdown
+}
+
+function Hide-TimedRevertBar {
+    if ($script:TimedRevertTimer) { $script:TimedRevertTimer.Stop() }
+    if ($script:pnlTimedRevert) { $script:pnlTimedRevert.Visibility = [System.Windows.Visibility]::Collapsed }
+}
+
+function Update-TimedRevertCountdown {
+    $remaining = [int][Math]::Ceiling(($script:TimedRevertDeadline - (Get-Date)).TotalSeconds)
+    if ($remaining -le 0) {
+        if ($script:NetworkChangeRunning) {
+            # A change is checking an address right now. Try again once it's done.
+            $remaining = 0
+        } else {
+            Invoke-TimedRevertNow
+            return
+        }
+    }
+    $format = Get-UiString -Key "timedRevert.countdownFormat" -DefaultValue "Your network change will be undone in {0} seconds unless you keep it."
+    if ($script:txtTimedRevert) { $script:txtTimedRevert.Text = $format -f $remaining }
+}
+
+function Invoke-TimedRevertKeep {
+    Hide-TimedRevertBar
+    if (Clear-PendingRevert) {
+        Update-Status (Get-UiString -Key "timedRevert.kept" -DefaultValue "Changes kept.") -Type Success
+    } else {
+        Update-Status (Get-UiString -Key "timedRevert.alreadyDone" -DefaultValue "The change had already been undone.") -Type Warning
+        Start-OneShotTimer -DelayMilliseconds 500 -Command "Update-AdapterDisplay"
+    }
+}
+
+function Invoke-TimedRevertNow {
+    if ($script:NetworkChangeRunning) {
+        Update-Status "Another network change is still running. Try the revert again in a few seconds." -Type Warning
+        return
+    }
+    Hide-TimedRevertBar
+    $result = Invoke-PendingRevert -Source "Window"
+    if (-not $result.Claimed) {
+        Update-Status (Get-UiString -Key "timedRevert.alreadyDone" -DefaultValue "The change had already been undone.") -Type Warning
+    } elseif ($result.Restored) {
+        Update-Status ((Get-UiString -Key "timedRevert.reverted" -DefaultValue "The change was undone.") + " $($result.Message)") -Type Success
+    } else {
+        Update-Status "Restore failed: $($result.Message)" -Type Error
+    }
+    Start-OneShotTimer -DelayMilliseconds 500 -Command "Update-AdapterDisplay"
+}
+
+function Resume-PendingRevert {
+    if (-not (Test-Path -LiteralPath $script:PendingRevertPath)) { return }
+
+    # NetForge closed or crashed during a countdown. Pick it up, and undo it now if time ran out.
+    $deadline = Get-Date
+    try {
+        $record = Read-TextFile -Path $script:PendingRevertPath | ConvertFrom-Json
+        $parsedTime = [datetime]::MinValue
+        if ([datetime]::TryParse([string]$record.Deadline, [System.Globalization.CultureInfo]::InvariantCulture, [System.Globalization.DateTimeStyles]::RoundtripKind, [ref]$parsedTime)) {
+            $deadline = $parsedTime.ToLocalTime()
+        }
+    } catch {
+        Write-OperationLog -Action "Timed revert" -Result "Warning" -Detail "pending-revert.json couldn't be read: $($_.Exception.Message)"
+    }
+    $script:TimedRevertDeadline = $deadline
+    Show-TimedRevertBar
+}
+
+function Save-TimedRevertSelection {
+    if ([bool]$script:chkTimedRevert.IsChecked -eq $script:TimedRevertEnabled) { return }
+    $script:TimedRevertEnabled = [bool]$script:chkTimedRevert.IsChecked
+    try {
+        Save-AppSetting -Name "TimedRevert" -Value $script:TimedRevertEnabled
+    } catch {
+        Update-Status $_.Exception.Message -Type Error
+    }
+}
+
+function Initialize-TimedRevertControls {
+    if ($null -eq $script:chkTimedRevert) { return }
+    $script:chkTimedRevert.IsChecked = $script:TimedRevertEnabled
+    $script:chkTimedRevert.ToolTip = Get-UiString -Key "timedRevert.tooltip" -DefaultValue "Undo IP, DNS, profile and route changes made in this window after 60 seconds unless you keep them. It still runs if NetForge closes."
+}
+
+function Invoke-CliRestoreSnapshot {
+    param(
+        [string]$Path,
+        [switch]$Quiet
+    )
+
+    try {
+        $fullPath = [System.IO.Path]::GetFullPath($Path)
+        if ([System.IO.Path]::GetFileName($fullPath) -ieq "pending-revert.json") {
+            # Run by the timed revert task. The window may already have undone or kept the change.
+            $result = Invoke-PendingRevert -PendingPath $fullPath -Source "ScheduledTask"
+            if (-not $result.Claimed) {
+                if (-not $Quiet) { Write-Host $result.Message }
+                exit 0
+            }
+        } else {
+            $result = Restore-NetworkSnapshot -Snapshot (Read-NetworkSnapshotFile -Path $fullPath)
+            Write-OperationLog -Action "CLI restore snapshot" -Result $(if ($result.Restored) { "Succeeded" } else { "Failed" }) -Detail $result.Message
+        }
+
+        if ($result.Restored) {
+            if (-not $Quiet) { Write-Host $result.Message }
+            exit 0
+        }
+        Write-Error $result.Message
+        exit 1
+    } catch {
+        $message = $_.Exception.Message
+        Write-OperationLog -Action "CLI restore snapshot" -Result "Failed" -Detail $message
+        Write-Error $message
+        exit 1
+    }
+}
+
 function Invoke-NetworkMutation {
     param(
         $Adapter,
         [string]$ActionName,
         [scriptblock]$ScriptBlock,
-        [switch]$Quiet
+        [switch]$Quiet,
+        [switch]$OfferTimedRevert
     )
 
     # The window keeps working while an address is checked, so a second change could start in between.
@@ -4584,6 +5132,13 @@ function Invoke-NetworkMutation {
         Write-OperationLog -Action $ActionName -Result "Started" -Detail "Adapter=$($Adapter.Name); Snapshot=$($snapshot.CapturedAt)"
         & $ScriptBlock
         Write-OperationLog -Action $ActionName -Result "Succeeded" -Detail "Adapter=$($Adapter.Name)"
+        if ($OfferTimedRevert -and $script:TimedRevertEnabled) {
+            try {
+                [void](Start-TimedRevert -SnapshotPath $script:LastNetworkSnapshotPath)
+            } catch {
+                Write-OperationLog -Action "Timed revert" -Result "Failed" -Detail $_.Exception.Message
+            }
+        }
         return $true
     } catch {
         $changeError = $_.Exception.Message
@@ -12556,6 +13111,7 @@ function Get-KnownSettingNames {
         'UiLocale',
         'UiTheme',
         'CompactMode',
+        'TimedRevert',
         'PublicIpLookupEnabled',
         'DnsBenchmarkEnabled',
         'ReleaseCheckEnabled',
@@ -14222,7 +14778,7 @@ function Invoke-ApplyProfileObject {
     Update-Status "Applying profile '$($ProfileData.Name)'..."
 
     $quietApply = ($Source -in @("Auto", "Scheduled", "Tray", "Cli", "Rdp"))
-    $success = Invoke-NetworkMutation -Adapter $Adapter -ActionName "Apply profile '$($ProfileData.Name)'" -Quiet:$quietApply -ScriptBlock {
+    $success = Invoke-NetworkMutation -Adapter $Adapter -ActionName "Apply profile '$($ProfileData.Name)'" -Quiet:$quietApply -OfferTimedRevert:($Source -eq "Manual") -ScriptBlock {
         Invoke-AdapterIPTarget -Adapter $Adapter -Target $target
         Invoke-AdapterDNSTarget -Adapter $Adapter -Target $target
         Invoke-ProfileEnvironmentTarget -Adapter $Adapter -Target $target
@@ -14707,7 +15263,7 @@ function Apply-IPConfiguration {
 
     Update-Status "Applying IP configuration..."
 
-    $success = Invoke-NetworkMutation -Adapter $adapter -ActionName "Apply IP configuration" -ScriptBlock {
+    $success = Invoke-NetworkMutation -Adapter $adapter -ActionName "Apply IP configuration" -OfferTimedRevert -ScriptBlock {
         Invoke-AdapterIPTarget -Adapter $adapter -Target $target
     }
 
@@ -14753,7 +15309,7 @@ function Apply-DNSConfiguration {
 
     Update-Status "Applying DNS configuration..."
 
-    $success = Invoke-NetworkMutation -Adapter $adapter -ActionName "Apply DNS configuration" -ScriptBlock {
+    $success = Invoke-NetworkMutation -Adapter $adapter -ActionName "Apply DNS configuration" -OfferTimedRevert -ScriptBlock {
         Invoke-AdapterDNSTarget -Adapter $adapter -Target $target
     }
 
@@ -17061,7 +17617,7 @@ function Add-StaticRoute {
         return
     }
 
-    $success = Invoke-NetworkMutation -Adapter $adapter -ActionName "Add static route" -ScriptBlock {
+    $success = Invoke-NetworkMutation -Adapter $adapter -ActionName "Add static route" -OfferTimedRevert -ScriptBlock {
         $routeParams = @{
             InterfaceIndex = $adapter.ifIndex
             DestinationPrefix = $target.DestinationPrefix
@@ -17096,7 +17652,7 @@ function Remove-SelectedStaticRoute {
     $confirm = Show-MessageBox -Message "Remove static route '$($route.DestinationPrefix) via $($route.NextHop)'?" -Title "Confirm Route Removal" -Buttons YesNo -Icon Question
     if ($confirm -ne [System.Windows.MessageBoxResult]::Yes) { return }
 
-    $success = Invoke-NetworkMutation -Adapter $adapter -ActionName "Remove static route" -ScriptBlock {
+    $success = Invoke-NetworkMutation -Adapter $adapter -ActionName "Remove static route" -OfferTimedRevert -ScriptBlock {
         Remove-NetRoute -InterfaceIndex $adapter.ifIndex -DestinationPrefix $route.DestinationPrefix -NextHop $route.NextHop -Confirm:$false -ErrorAction Stop
     } -Quiet
 
@@ -18413,6 +18969,10 @@ if (-not [string]::IsNullOrWhiteSpace($ApplyProfile)) {
     Invoke-CliApplyProfile -ProfileName $ApplyProfile -AdapterSelector $AdapterName -Quiet:$Silent
 }
 
+if (-not [string]::IsNullOrWhiteSpace($RestoreSnapshot)) {
+    Invoke-CliRestoreSnapshot -Path $RestoreSnapshot -Quiet:$Silent
+}
+
 # ============================================================================
 # EVENT HANDLERS
 # ============================================================================
@@ -18595,6 +19155,10 @@ $btnFlushDns.Add_Click({ Invoke-FlushDns })
 $btnReleaseIP.Add_Click({ Invoke-ReleaseIP })
 $btnRenewIP.Add_Click({ Invoke-RenewIP })
 $btnRestoreNetworkState.Add_Click({ Invoke-RestoreLastNetworkState })
+$btnKeepChanges.Add_Click({ Invoke-TimedRevertKeep })
+$btnRevertNow.Add_Click({ Invoke-TimedRevertNow })
+$chkTimedRevert.Add_Checked({ Save-TimedRevertSelection })
+$chkTimedRevert.Add_Unchecked({ Save-TimedRevertSelection })
 $btnExportDiagnostics.Add_Click({ Export-DiagnosticsBundle })
 $btnLaunchRdpProfile.Add_Click({ Invoke-RdpProfileLaunch })
 $btnRevertRdpProfile.Add_Click({ [void](Invoke-RdpProfileRevert -Reason "manual") })
@@ -18709,6 +19273,10 @@ $window.Add_Closing({
     if ($script:ScheduleProfileTimer) {
         $script:ScheduleProfileTimer.Stop()
     }
+    # A countdown still running is left to the scheduled task, which undoes the change on time.
+    if ($script:TimedRevertTimer) {
+        $script:TimedRevertTimer.Stop()
+    }
     # Ending the process now could leave an adapter disabled, a Wi-Fi password in the temp folder or a
     # webhook message unsent, so finish those out of sight.
     $closeWait = [System.Diagnostics.Stopwatch]::StartNew()
@@ -18748,6 +19316,8 @@ Initialize-LocaleSelector
 Initialize-DiscordWebhookControls
 Initialize-AppRoutingControls
 Show-RestoreSnapshotButtonState
+Initialize-TimedRevertControls
+Resume-PendingRevert
 $userContextNotice = Get-UserContextNotice -Context $script:UserContext -ConfigPath $script:ConfigPath
 if ($userContextNotice) {
     Write-OperationLog -Action "Elevation context" -Result "SeparateAccount" -Detail $userContextNotice

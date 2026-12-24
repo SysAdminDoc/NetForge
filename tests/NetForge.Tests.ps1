@@ -3783,6 +3783,7 @@ Describe 'Network snapshot restore planning' {
             'Get-DefaultRouteRows',
             'Set-AdapterStaticAddresses',
             'Get-NetworkSnapshotRestorePlan',
+            'Set-AdapterStaticRoutes',
             'Restore-NetworkSnapshot'
         )
     }
@@ -3885,6 +3886,7 @@ Describe 'Network mutation control flow' {
             'Register-LastNetworkSnapshot',
             'Write-OperationLog',
             'Update-Status',
+            'Set-AdapterStaticRoutes',
             'Restore-NetworkSnapshot',
             'Invoke-NetworkMutation'
         )
@@ -3970,7 +3972,10 @@ Describe 'Static address apply' {
             'Set-AdapterStaticAddresses',
             'Get-NetworkSnapshotRestorePlan',
             'Restore-NetworkSnapshot',
+            'Set-AdapterStaticRoutes',
             'Register-LastNetworkSnapshot',
+            'Get-SnapshotFileKey',
+            'Save-NetworkSnapshotFile',
             'Get-AdapterNetworkSnapshot',
             'Invoke-NetworkMutation',
             'Invoke-AdapterIPTarget',
@@ -4865,5 +4870,96 @@ Describe 'Profile network identity fields' {
         $badResult.IsValid | Should -BeFalse
         $badResult.Message | Should -Match 'Network ID must be a GUID'
         $badResult.Message | Should -Match 'Priority must be a whole number'
+    }
+}
+
+Describe 'Network snapshot store and timed revert' {
+    BeforeAll {
+        Import-NetForgeFunction -Name @(
+            'Read-TextFile',
+            'Get-FileSha256',
+            'Get-SnapshotFileKey',
+            'Save-NetworkSnapshotFile',
+            'Read-NetworkSnapshotFile',
+            'Get-NetworkSnapshotFiles',
+            'Write-PendingRevertRecord',
+            'Get-TimedRevertTaskArgument',
+            'Register-TimedRevertTask',
+            'Unregister-TimedRevertTask',
+            'Lock-PendingRevert',
+            'Invoke-PendingRevert',
+            'Clear-PendingRevert',
+            'Start-TimedRevert'
+        )
+        function Write-OperationLog {}
+        function Update-Status { param($Message, $Type) $script:FakeStatus = $Message }
+        function Show-TimedRevertBar {}
+        function Get-UiString { param($Key, $DefaultValue) $DefaultValue }
+    }
+
+    BeforeEach {
+        # Never a real task on this PC.
+        Mock Register-ScheduledTask {}
+        Mock Unregister-ScheduledTask {}
+        Mock Restore-NetworkSnapshot { [pscustomobject]@{ Restored = $true; Message = "Restored $($Snapshot.InterfaceAlias)." } }
+        $script:SnapshotsPath = Join-Path $TestDrive ([guid]::NewGuid().ToString('N'))
+        $script:PendingRevertPath = Join-Path $script:SnapshotsPath 'pending-revert.json'
+        $script:TimedRevertTaskName = 'NetForge Timed Revert'
+        $script:TimedRevertSeconds = 60
+        $script:ScriptFilePath = $script:NetForgePath
+    }
+
+    It 'keeps the newest 10 states per adapter on disk, routes included, newest first' {
+        $start = [datetime]::new(2026, 12, 24, 15, 0, 0, [DateTimeKind]::Utc)
+        foreach ($i in 1..12) {
+            $snapshot = [pscustomobject]@{
+                CapturedAt = $start.AddMinutes($i).ToString('o'); InterfaceIndex = 7; InterfaceGuid = '{AAAA-0001}'
+                InterfaceAlias = 'Ethernet'; Reason = "Change $i"
+                StaticRoutes = @([pscustomobject]@{ DestinationPrefix = '10.10.0.0/16'; NextHop = '192.168.1.1'; RouteMetric = 25 })
+            }
+            [void](Save-NetworkSnapshotFile -Snapshot $snapshot -Directory $script:SnapshotsPath -KeepCount 10)
+        }
+        $other = [pscustomobject]@{ CapturedAt = $start.ToString('o'); InterfaceIndex = 9; InterfaceGuid = '{BBBB-0002}'; InterfaceAlias = 'Wi-Fi'; Reason = 'Other' }
+        [void](Save-NetworkSnapshotFile -Snapshot $other -Directory $script:SnapshotsPath -KeepCount 10)
+
+        @(Get-ChildItem -LiteralPath $script:SnapshotsPath -Filter '*.tmp').Count | Should -Be 0
+        $entries = @(Get-NetworkSnapshotFiles -Directory $script:SnapshotsPath)
+        $entries.Count | Should -Be 11
+        @($entries | Where-Object { $_.Key -eq 'aaaa-0001' }).Count | Should -Be 10
+        $entries[0].Snapshot.Reason | Should -Be 'Change 12'
+        @($entries | Where-Object { $_.Snapshot.Reason -in @('Change 1', 'Change 2') }).Count | Should -Be 0
+        @($entries[0].Snapshot.StaticRoutes)[0].DestinationPrefix | Should -Be '10.10.0.0/16'
+    }
+
+    It 'undoes an unkept change once, through a task that checks the script, and refuses a changed state' {
+        $snapshot = [pscustomobject]@{ CapturedAt = (Get-Date).ToString('o'); InterfaceIndex = 7; InterfaceAlias = 'Ethernet'; Reason = 'Apply IP configuration' }
+        $path = Save-NetworkSnapshotFile -Snapshot $snapshot -Directory $script:SnapshotsPath
+        $scriptHash = (Get-FileHash -LiteralPath $script:NetForgePath -Algorithm SHA256).Hash
+
+        Start-TimedRevert -SnapshotPath $path | Should -BeTrue
+        Should -Invoke Register-ScheduledTask -Times 1 -Exactly -ParameterFilter {
+            $argument = [string](@($Action)[0].Arguments)
+            $TaskName -eq 'NetForge Timed Revert' -and $argument -match '-RestoreSnapshot' -and $argument -match $scriptHash -and $argument -match 'pending-revert\.json'
+        }
+        Start-TimedRevert -SnapshotPath $path | Should -BeFalse -Because 'one countdown at a time'
+
+        $taskRun = Invoke-PendingRevert -Source 'ScheduledTask'
+        $windowRun = Invoke-PendingRevert -Source 'Window'
+        $taskRun.Restored | Should -BeTrue
+        $windowRun.Claimed | Should -BeFalse
+        Should -Invoke Restore-NetworkSnapshot -Times 1 -Exactly
+        Test-Path -LiteralPath $script:PendingRevertPath | Should -BeFalse
+
+        Write-PendingRevertRecord -SnapshotPath $path -Deadline (Get-Date).AddSeconds(60)
+        Clear-PendingRevert | Should -BeTrue
+        Test-Path -LiteralPath $script:PendingRevertPath | Should -BeFalse
+
+        Write-PendingRevertRecord -SnapshotPath $path -Deadline (Get-Date)
+        Add-Content -LiteralPath $path -Value ' '
+        $tampered = Invoke-PendingRevert
+        $tampered.Restored | Should -BeFalse
+        $tampered.Message | Should -Match 'changed'
+        Should -Invoke Restore-NetworkSnapshot -Times 1 -Exactly
+        Should -Invoke Unregister-ScheduledTask -Times 3 -Exactly
     }
 }
