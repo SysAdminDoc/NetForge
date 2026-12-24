@@ -62,16 +62,15 @@ $changelogPath = Join-Path $repoRoot 'CHANGELOG.md'
 if (Test-Path -LiteralPath $changelogPath) {
     $changelogText = Get-Utf8Text -Path $changelogPath
     $heading = "## [v$Version] - $ReleaseDate"
-    if ($changelogText -notmatch [regex]::Escape("## [v$Version]")) {
-        $insert = "All notable changes to NetForge will be documented in this file.`r`n`r`n$heading`r`n`r`n- Changed: Version metadata updated."
-        $changelogText = [regex]::Replace(
-            $changelogText,
-            'All notable changes to NetForge will be documented in this file\.',
-            $insert,
-            1
-        )
+    $newline = if ($changelogText.Contains("`r`n")) { "`r`n" } else { "`n" }
+    if ($changelogText -match [regex]::Escape("## [v$Version]")) {
+        $changelogText = ([regex]"## \[v$([regex]::Escape($Version))\] - \d{4}-\d{2}-\d{2}").Replace($changelogText, $heading, 1)
+    } elseif ($changelogText -match '(?m)^## Unreleased[ \t]*\r?$') {
+        # The bullets gathered under Unreleased become this version's notes.
+        $changelogText = ([regex]'(?m)^## Unreleased[ \t]*(?=\r?$)').Replace($changelogText, $heading, 1)
     } else {
-        $changelogText = [regex]::Replace($changelogText, "## \[v$([regex]::Escape($Version))\] - \d{4}-\d{2}-\d{2}", $heading, 1)
+        $insert = "All notable changes to NetForge will be documented in this file.$newline$newline$heading$newline$newline- Changed: Version metadata updated."
+        $changelogText = ([regex]'All notable changes to NetForge will be documented in this file\.').Replace($changelogText, $insert, 1)
     }
     Set-Utf8Text -Path $changelogPath -Text $changelogText
 }
