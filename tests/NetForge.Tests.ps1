@@ -75,6 +75,8 @@ Describe 'Profile validation' {
             'Normalize-MappedDriveList',
             'Test-ValidProxyServer',
             'Test-ValidProxyBypass',
+            'ConvertTo-NetworkIdText',
+            'Get-UiString',
             'Get-ProfileValidationResult',
             'Write-ProfileFileAtomic'
         )
@@ -406,6 +408,8 @@ Describe 'Profile QR payload helpers' {
             'ConvertFrom-MappedDriveText',
             'ConvertTo-MappedDriveText',
             'Normalize-MappedDriveList',
+            'ConvertTo-NetworkIdText',
+            'Get-UiString',
             'Get-ProfileValidationResult',
             'ConvertTo-Base64Url',
             'ConvertFrom-Base64Url',
@@ -2205,6 +2209,8 @@ Describe 'Profile storage migration' {
             'ConvertFrom-MappedDriveText',
             'ConvertTo-MappedDriveText',
             'Normalize-MappedDriveList',
+            'ConvertTo-NetworkIdText',
+            'Get-UiString',
             'Get-ProfileValidationResult',
             'Resolve-ProfileStorePath',
             'Test-SamePath',
@@ -2545,6 +2551,8 @@ Describe 'Configuration export and import preview' {
             'ConvertTo-ProfileBoolean',
             'ConvertFrom-MappedDriveText',
             'Normalize-MappedDriveList',
+            'ConvertTo-NetworkIdText',
+            'Get-UiString',
             'Get-ProfileValidationResult'
         )
         $script:ProfileSchemaVersion = 3
@@ -2674,45 +2682,14 @@ Describe 'Capability matrix' {
     }
 }
 
-Describe 'Network List Manager match' {
-    BeforeAll {
-        Import-NetForgeFunction -Name @('Test-NetworkListManagerMatch')
-    }
-
-    It 'matches a profile by network name' {
-        $profile = [pscustomobject]@{ MatchNetworkName = 'Corporate LAN'; MatchNetworkId = '' }
-        $networks = @([pscustomobject]@{ Name = 'Corporate LAN'; NetworkId = 'abc-123'; Category = 'DomainAuthenticated' })
-
-        $result = Test-NetworkListManagerMatch -ProfileData $profile -NlmNetworks $networks
-
-        $result.Matched | Should -BeTrue
-        $result.MatchedBy | Should -Match 'NetworkName'
-    }
-
-    It 'does not match when no NLM rules are set' {
-        $profile = [pscustomobject]@{ Name = 'Basic' }
-        $networks = @([pscustomobject]@{ Name = 'Office'; NetworkId = 'abc'; Category = 'Private' })
-
-        $result = Test-NetworkListManagerMatch -ProfileData $profile -NlmNetworks $networks
-
-        $result.Matched | Should -BeFalse
-    }
-
-    It 'reports no match when networks do not align' {
-        $profile = [pscustomobject]@{ MatchNetworkName = 'Home WiFi'; MatchNetworkId = '' }
-        $networks = @([pscustomobject]@{ Name = 'Office LAN'; NetworkId = 'xyz'; Category = 'Private' })
-
-        $result = Test-NetworkListManagerMatch -ProfileData $profile -NlmNetworks $networks
-
-        $result.Matched | Should -BeFalse
-    }
-}
-
 Describe 'Auto-apply inspector' {
     BeforeAll {
         Import-NetForgeFunction -Name @(
             'ConvertTo-CleanMacAddress',
             'Get-UiString',
+            'ConvertTo-NetworkIdText',
+            'Get-ProfilePriority',
+            'Get-ProfileMatchResult',
             'Format-AutoApplyInspectorLine',
             'Format-AutoApplyInspectorReport'
         )
@@ -4715,6 +4692,9 @@ Describe 'Wi-Fi location access' {
         Import-NetForgeFunction -Name @(
             'ConvertTo-CleanMacAddress',
             'Get-UiString',
+            'ConvertTo-NetworkIdText',
+            'Get-ProfilePriority',
+            'Get-ProfileMatchResult',
             'Format-AutoApplyInspectorLine',
             'Format-AutoApplyInspectorReport',
             'Open-LocationPrivacySettings'
@@ -4743,5 +4723,147 @@ Describe 'Wi-Fi location access' {
         Open-LocationPrivacySettings
 
         Should -Invoke Start-Process -Times 1 -Exactly -ParameterFilter { $FilePath -eq 'ms-settings:privacy-location' }
+    }
+}
+
+Describe 'Auto-apply network identity rules' {
+    BeforeAll {
+        Import-NetForgeFunction -Name @(
+            'ConvertTo-CleanMacAddress',
+            'Get-UiString',
+            'ConvertTo-NetworkIdText',
+            'Get-ProfilePriority',
+            'Get-ProfileMatchResult',
+            'Select-AutoApplyProfile',
+            'Select-DefaultRouteAdapter',
+            'Get-AdapterNetworkId',
+            'Format-AutoApplyInspectorLine',
+            'Get-NetworkSignatureKey',
+            'Invoke-AutoApplyProfile'
+        )
+        $script:StringResources = @{}
+        $script:NetworkId = '{6F1E2D3C-4B5A-4978-8695-A4B3C2D1E0F9}'
+    }
+
+    It 'requires a network ID, or an SSID with a gateway MAC, and keeps old profiles matching on any field' {
+        $signature = [pscustomobject]@{ SSID = 'Clinic'; Gateway = '10.0.0.1'; GatewayMac = '001122334455'; NetworkId = $script:NetworkId.ToLowerInvariant().Trim('{}') }
+
+        $byId = [pscustomobject]@{ Name = 'Id'; AutoApply = $true; MatchSSID = ''; MatchGatewayMac = ''; MatchNetworkId = $script:NetworkId }
+        (Get-ProfileMatchResult -ProfileData $byId -Signature $signature).Matched | Should -BeTrue
+        $otherNetwork = [pscustomobject]@{ SSID = 'Clinic'; Gateway = '10.0.0.1'; GatewayMac = '001122334455'; NetworkId = '{00000000-0000-0000-0000-000000000001}' }
+        (Get-ProfileMatchResult -ProfileData $byId -Signature $otherNetwork).Matched | Should -BeFalse
+
+        $both = [pscustomobject]@{ Name = 'Both'; AutoApply = $true; MatchSSID = 'Clinic'; MatchGatewayMac = 'AA-BB-CC-DD-EE-FF'; MatchAllFields = $true }
+        $bothResult = Get-ProfileMatchResult -ProfileData $both -Signature $signature
+        $bothResult.Matched | Should -BeFalse
+        $bothResult.Reason | Should -Match 'Every filled field must match'
+        $both.MatchGatewayMac = '00-11-22-33-44-55'
+        (Get-ProfileMatchResult -ProfileData $both -Signature $signature).Reason | Should -Be 'Matched by SSID + Gateway MAC. Every filled field must match.'
+
+        $oldProfile = [pscustomobject]@{ Name = 'Old'; AutoApply = $true; MatchSSID = 'Elsewhere'; MatchGatewayMac = '00-11-22-33-44-55' }
+        (Get-ProfileMatchResult -ProfileData $oldProfile -Signature $signature).Matched | Should -BeTrue
+    }
+
+    It 'applies the higher priority match, says why, and waits 30 seconds before applying it again' {
+        $signature = [pscustomobject]@{ Adapter = [pscustomobject]@{ ifIndex = 7 }; SSID = 'Clinic'; Gateway = '10.0.0.1'; GatewayMac = '001122334455'; NetworkId = '' }
+        $script:TestProfiles = @(
+            [pscustomobject]@{ Name = 'Home'; AutoApply = $true; MatchSSID = 'Clinic'; MatchGatewayMac = ''; Priority = 0 },
+            [pscustomobject]@{ Name = 'Office'; AutoApply = $true; MatchSSID = ''; MatchGatewayMac = '00-11-22-33-44-55'; Priority = 5 }
+        )
+
+        $selection = Select-AutoApplyProfile -Profiles $script:TestProfiles -Signature $signature
+        $selection.Winner.Name | Should -Be 'Office'
+        (Format-AutoApplyInspectorLine -ProfileData $script:TestProfiles[0] -Signature $signature -Selection $selection).Status | Should -Be 'Outranked'
+        (Format-AutoApplyInspectorLine -ProfileData $script:TestProfiles[0] -Signature $signature -Selection $selection).Reason | Should -Match "'Office' wins with a higher priority \(5 vs 0\)"
+        (Format-AutoApplyInspectorLine -ProfileData $script:TestProfiles[1] -Signature $signature -Selection $selection).Reason | Should -Match "Wins over 'Home' with priority 5"
+
+        function Test-NativeNetworkType { return $true }
+        function Get-CurrentNetworkSignature { return $signature }
+        function Get-Profiles { return $script:TestProfiles }
+        function Write-OperationLog { }
+        function Invoke-ApplyProfileObject { param($ProfileData, $Adapter, $Source) $script:Applied += @($ProfileData.Name); return $false }
+        $script:Applied = @()
+        $script:AutoApplyLastAttempt = @{}
+        $script:AutoApplyCooldownSec = 30
+        $script:LastAutoApplyAttemptKey = ''
+        $script:NativeTypeUnavailable = $false
+
+        Invoke-AutoApplyProfile -Trigger 'Test'
+        Invoke-AutoApplyProfile -Trigger 'Test'
+        $script:Applied | Should -Be @('Office')
+
+        $script:AutoApplyLastAttempt['Office'] = (Get-Date).AddSeconds(-31)
+        Invoke-AutoApplyProfile -Trigger 'Test'
+        $script:Applied | Should -Be @('Office', 'Office')
+    }
+
+    It 'reads the network from the adapter with the lowest-metric default route' {
+        $adapters = @(
+            [pscustomobject]@{ Name = 'Wi-Fi'; ifIndex = 3; InterfaceGuid = '{11111111-1111-1111-1111-111111111111}' },
+            [pscustomobject]@{ Name = 'Ethernet'; ifIndex = 9; InterfaceGuid = '{22222222-2222-2222-2222-222222222222}' }
+        )
+        $routes = @(
+            [pscustomobject]@{ InterfaceIndex = 3; RouteMetric = 0; InterfaceMetric = 45; NextHop = '192.168.1.1' },
+            [pscustomobject]@{ InterfaceIndex = 9; RouteMetric = 0; InterfaceMetric = 25; NextHop = '10.0.0.1' }
+        )
+
+        $choice = Select-DefaultRouteAdapter -Adapters $adapters -Routes $routes
+
+        $choice.Adapter.Name | Should -Be 'Ethernet'
+        $choice.Route.NextHop | Should -Be '10.0.0.1'
+        $connections = @([pscustomobject]@{ AdapterId = [guid]'22222222-2222-2222-2222-222222222222'; NetworkId = [guid]$script:NetworkId })
+        Get-AdapterNetworkId -Adapter $choice.Adapter -Connections $connections | Should -Be $script:NetworkId
+    }
+}
+
+Describe 'Profile network identity fields' {
+    BeforeAll {
+        Import-NetForgeFunction -Name @(
+            'Test-ValidIP',
+            'Test-ValidIPv4Address',
+            'Test-ValidIPv4PrefixLength',
+            'Test-ValidIPv6Address',
+            'Test-ValidIPv6PrefixLength',
+            'Get-ApplyValidationResult',
+            'Get-IPv6ApplyTarget',
+            'ConvertTo-CleanMacAddress',
+            'Test-ValidMacAddress',
+            'Get-ProfileProperty',
+            'ConvertTo-ProfileBoolean',
+            'Get-ProfileScheduleDayAliases',
+            'Normalize-ProfileScheduleDays',
+            'Normalize-ProfileScheduleTime',
+            'Get-SafeProfileFileName',
+            'ConvertFrom-MappedDriveText',
+            'ConvertTo-MappedDriveText',
+            'Normalize-MappedDriveList',
+            'Test-ValidProxyServer',
+            'Test-ValidProxyBypass',
+            'ConvertTo-NetworkIdText',
+            'Get-UiString',
+            'Get-ProfileValidationResult'
+        )
+        $script:ProfileSchemaVersion = 3
+    }
+
+    It 'loads an old profile with defaults and checks the new fields' {
+        $old = [pscustomobject]@{ SchemaVersion = 3; Name = 'Old'; AutoApply = $true; MatchSSID = 'Clinic'; UseDHCP = $true; UseDHCPForDNS = $true }
+        $loaded = Get-ProfileValidationResult -ProfileData $old
+        $loaded.IsValid | Should -BeTrue
+        $loaded.Profile.MatchNetworkId | Should -Be ''
+        $loaded.Profile.MatchAllFields | Should -BeFalse
+        $loaded.Profile.Priority | Should -Be 0
+
+        $byId = [pscustomobject]@{ SchemaVersion = 3; Name = 'Id'; AutoApply = $true; MatchNetworkId = '6f1e2d3c-4b5a-4978-8695-a4b3c2d1e0f9'; Priority = '7'; UseDHCP = $true; UseDHCPForDNS = $true }
+        $idResult = Get-ProfileValidationResult -ProfileData $byId
+        $idResult.IsValid | Should -BeTrue
+        $idResult.Profile.MatchNetworkId | Should -Be '{6F1E2D3C-4B5A-4978-8695-A4B3C2D1E0F9}'
+        $idResult.Profile.Priority | Should -Be 7
+
+        $bad = [pscustomobject]@{ SchemaVersion = 3; Name = 'Bad'; AutoApply = $true; MatchNetworkId = 'office'; Priority = 'high'; UseDHCP = $true; UseDHCPForDNS = $true }
+        $badResult = Get-ProfileValidationResult -ProfileData $bad
+        $badResult.IsValid | Should -BeFalse
+        $badResult.Message | Should -Match 'Network ID must be a GUID'
+        $badResult.Message | Should -Match 'Priority must be a whole number'
     }
 }

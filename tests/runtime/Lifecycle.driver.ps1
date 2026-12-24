@@ -87,6 +87,8 @@ function Get-ListedAdapter {
     return [pscustomobject]@{ Name = $Name; InterfaceGuid = "{$Name}"; Status = $Status; InterfaceDescription = "$Name card"; Virtual = $false; ifIndex = 999999; MacAddress = '00-00-5E-00-53-01'; MediaType = '802.3'; PhysicalMediaType = '802.3' }
 }
 function Get-ShownAdapters { return @($script:lstAdapters.Items | ForEach-Object { "$($_.Tag.Name) $($_.Tag.Status)" }) -join ', ' }
+# The startup auto-apply waits for the first status refresh, so let it finish before the stand-ins count.
+[void](Wait-AppCondition -TimeoutSeconds 40 -Condition { -not $script:ConnectionStatusRefreshRunning -and -not $script:AutoApplyDeferredTrigger })
 function Get-NetAdapter { $script:AdapterReads++; return $script:PluggedIn }
 function Invoke-AutoApplyProfile { param($Trigger) $script:AutoApplyTriggers += "$Trigger " }
 $script:AutoApplyTriggers = ''

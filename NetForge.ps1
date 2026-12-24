@@ -240,6 +240,10 @@ $script:DoqProxyStderrPath = $null
 $script:LastAutoAppliedProfile = ""
 $script:LastAutoApplySignature = ""
 $script:LastAutoApplyAttemptKey = ""
+$script:AutoApplyLastAttempt = @{}
+$script:AutoApplyCooldownSec = 30
+$script:AutoApplyDeferredTrigger = ""
+$script:NativeTypeUnavailable = $false
 # A run at or before this time is done or was missed while NetForge was closed.
 $script:LastScheduledRunTime = Get-Date
 $script:LastNetworkSnapshot = $null
@@ -334,6 +338,9 @@ $script:AccessibilityNames = @{
     chkProfileAutoApply = "Enable profile auto-apply"
     txtProfileMatchSsid = "Profile match SSID"
     txtProfileGatewayMac = "Profile gateway MAC"
+    txtProfileMatchNetworkId = "Profile match network ID"
+    txtProfilePriority = "Profile auto-apply priority"
+    chkProfileMatchAll = "Require every filled match field"
     btnCaptureProfileMatch = "Capture current network match"
     chkProfileSchedule = "Enable scheduled profile apply"
     txtProfileScheduleTime = "Scheduled profile time"
@@ -440,7 +447,7 @@ $script:AccessibilityTabOrder = @(
     "rbDHCP", "rbStatic", "txtIPAddress", "txtSubnet", "txtGateway", "txtPrefix", "chkConfigureIPv6Address", "txtIPv6Address", "txtIPv6Prefix", "txtIPv6Gateway", "btnApplyIP",
     "rbDnsDHCP", "rbDnsPreset", "rbDnsCustom", "txtDnsSearch", "cmbDnsCategory", "lstDnsPresets", "btnApplyDns", "btnDnsBenchmark",
     "lstProfiles", "btnNewProfile", "btnDeleteProfile", "btnExportProfileQr", "btnImportProfileQr", "btnChooseProfileStore", "btnUseOneDriveProfileStore", "btnRevertProfileStore", "btnProfileStoreHealth",
-    "txtProfileName", "chkProfileAutoApply", "txtProfileMatchSsid", "txtProfileGatewayMac", "btnCaptureProfileMatch",
+    "txtProfileName", "chkProfileAutoApply", "txtProfileMatchSsid", "txtProfileGatewayMac", "btnCaptureProfileMatch", "txtProfileMatchNetworkId", "txtProfilePriority", "chkProfileMatchAll",
     "chkProfileSchedule", "txtProfileScheduleTime", "txtProfileScheduleDays", "chkProfileNetworkCategory", "cmbProfileNetworkCategory", "chkProfileProxy", "chkProfilePrinter", "chkProfileMappedDrives", "chkProfileDisconnectOtherDrives",
     "btnSaveProfile", "btnProfileDiff", "btnApplyProfile", "btnRefreshAutoApply",
     "btnFlushDns", "btnRestoreNetworkState", "chkDiagnosticsPrivacyMode", "btnExportDiagnostics", "btnCheckRelease", "cmbLocaleSelector", "btnSaveLocale", "btnRefreshCapabilities", "txtRdpTarget", "txtRdpProfileName", "txtRdpAdapterName", "btnLaunchRdpProfile", "btnRevertRdpProfile",
@@ -1310,7 +1317,7 @@ function Get-UiString {
         [string]$DefaultValue = ""
     )
 
-    if (-not [string]::IsNullOrWhiteSpace($Key) -and $script:StringResources.ContainsKey($Key)) {
+    if (-not [string]::IsNullOrWhiteSpace($Key) -and $null -ne $script:StringResources -and $script:StringResources.ContainsKey($Key)) {
         return [string]$script:StringResources[$Key]
     }
 
@@ -2735,6 +2742,22 @@ function Apply-Localization {
                                                     </StackPanel>
                                                     <Button x:Name="btnCaptureProfileMatch" Grid.Column="2" Content="Capture Current" Style="{StaticResource ModernButton}" Padding="14,8" VerticalAlignment="Bottom"/>
                                                 </Grid>
+                                                <Grid Margin="0,10,0,0">
+                                                    <Grid.ColumnDefinitions>
+                                                        <ColumnDefinition Width="*"/>
+                                                        <ColumnDefinition Width="120"/>
+                                                    </Grid.ColumnDefinitions>
+                                                    <StackPanel Grid.Column="0" Margin="0,0,8,0">
+                                                        <TextBlock Text="Network ID" FontSize="11" Foreground="{DynamicResource TextMutedBrush}" Margin="0,0,0,4"/>
+                                                        <TextBox x:Name="txtProfileMatchNetworkId" Style="{StaticResource ModernTextBox}"/>
+                                                    </StackPanel>
+                                                    <StackPanel Grid.Column="1" Margin="8,0,0,0">
+                                                        <TextBlock Text="Priority" FontSize="11" Foreground="{DynamicResource TextMutedBrush}" Margin="0,0,0,4"/>
+                                                        <TextBox x:Name="txtProfilePriority" Style="{StaticResource ModernTextBox}"/>
+                                                    </StackPanel>
+                                                </Grid>
+                                                <CheckBox x:Name="chkProfileMatchAll" Content="Every filled field must match" Style="{StaticResource ModernCheckBox}" Margin="0,10,0,0"/>
+                                                <TextBlock Text="Higher priority wins when more than one profile matches." FontSize="11" Foreground="{DynamicResource TextMutedBrush}" Margin="0,6,0,0" TextWrapping="Wrap"/>
                                             </StackPanel>
                                         </Border>
 
@@ -6368,9 +6391,11 @@ function Update-AdapterDetails {
 # ============================================================================
 # CONNECTION STATUS FUNCTIONS
 # ============================================================================
-# Native WLAN API reader. netsh prints translated labels, so its text can't be parsed on other display
-# languages, and it guesses the band. Compiling takes a few seconds, so the background workers load it.
-$script:WlanApiSource = @'
+# Native WLAN API and Network List Manager readers. netsh prints translated labels, so its text can't be
+# parsed on other display languages, and it guesses the band. The network ID needs the NLM vtable, since
+# its GUID results don't pass through IDispatch. Compiling takes a few seconds, so only background workers
+# compile it, and the UI thread waits for them.
+$script:NativeNetworkSource = @'
 using System;
 using System.Collections.Generic;
 using System.Runtime.InteropServices;
@@ -6745,13 +6770,123 @@ namespace NetForge
             return result;
         }
     }
+
+    public class NetworkConnectionRecord
+    {
+        public Guid AdapterId;
+        public Guid NetworkId;
+        public string Name = "";
+    }
+
+    // Vtable order follows netlistmgr.h. Only the slots up to the last one called are declared.
+    [ComImport, Guid("DCB00000-570F-4A9B-8D69-199FDBA5723B"), InterfaceType(ComInterfaceType.InterfaceIsDual)]
+    interface INlmNetworkListManager
+    {
+        [return: MarshalAs(UnmanagedType.Interface)] object GetNetworks(int flags);
+        [return: MarshalAs(UnmanagedType.Interface)] object GetNetwork(Guid networkId);
+        INlmEnumNetworkConnections GetNetworkConnections();
+    }
+
+    [ComImport, Guid("DCB00006-570F-4A9B-8D69-199FDBA5723B"), InterfaceType(ComInterfaceType.InterfaceIsDual)]
+    interface INlmEnumNetworkConnections
+    {
+        [return: MarshalAs(UnmanagedType.Interface)] object GetNewEnum();
+        [PreserveSig] int Next(uint count, [MarshalAs(UnmanagedType.Interface)] out INlmNetworkConnection connection, out uint fetched);
+    }
+
+    [ComImport, Guid("DCB00005-570F-4A9B-8D69-199FDBA5723B"), InterfaceType(ComInterfaceType.InterfaceIsDual)]
+    interface INlmNetworkConnection
+    {
+        INlmNetwork GetNetwork();
+        [return: MarshalAs(UnmanagedType.VariantBool)] bool GetIsConnectedToInternet();
+        [return: MarshalAs(UnmanagedType.VariantBool)] bool GetIsConnected();
+        int GetConnectivity();
+        Guid GetConnectionId();
+        Guid GetAdapterId();
+    }
+
+    [ComImport, Guid("DCB00002-570F-4A9B-8D69-199FDBA5723B"), InterfaceType(ComInterfaceType.InterfaceIsDual)]
+    interface INlmNetwork
+    {
+        [return: MarshalAs(UnmanagedType.BStr)] string GetName();
+        void SetName([MarshalAs(UnmanagedType.BStr)] string name);
+        [return: MarshalAs(UnmanagedType.BStr)] string GetDescription();
+        void SetDescription([MarshalAs(UnmanagedType.BStr)] string description);
+        Guid GetNetworkId();
+    }
+
+    public static class NetworkList
+    {
+        public static NetworkConnectionRecord[] GetConnections()
+        {
+            List<NetworkConnectionRecord> rows = new List<NetworkConnectionRecord>();
+            Type managerType = Type.GetTypeFromCLSID(new Guid("DCB00C01-570F-4A9B-8D69-199FDBA5723B"));
+            INlmNetworkListManager manager = (INlmNetworkListManager)Activator.CreateInstance(managerType);
+            try
+            {
+                INlmEnumNetworkConnections connections = manager.GetNetworkConnections();
+                try
+                {
+                    while (true)
+                    {
+                        INlmNetworkConnection connection;
+                        uint fetched;
+                        if (connections.Next(1, out connection, out fetched) != 0 || fetched == 0 || connection == null) { break; }
+                        try
+                        {
+                            NetworkConnectionRecord row = new NetworkConnectionRecord();
+                            row.AdapterId = connection.GetAdapterId();
+                            INlmNetwork network = connection.GetNetwork();
+                            try
+                            {
+                                row.NetworkId = network.GetNetworkId();
+                                row.Name = network.GetName() ?? "";
+                            }
+                            finally
+                            {
+                                Marshal.ReleaseComObject(network);
+                            }
+                            rows.Add(row);
+                        }
+                        finally
+                        {
+                            Marshal.ReleaseComObject(connection);
+                        }
+                    }
+                }
+                finally
+                {
+                    Marshal.ReleaseComObject(connections);
+                }
+            }
+            finally
+            {
+                Marshal.ReleaseComObject(manager);
+            }
+            return rows.ToArray();
+        }
+    }
 }
 '@
 
-function Import-WlanApiType {
-    if ("NetForge.Wlan" -as [type]) { return }
-    Add-Type -TypeDefinition $script:WlanApiSource -Language CSharp -ErrorAction Stop
+function Test-NativeNetworkType {
+    return [bool]("NetForge.NetworkList" -as [type])
 }
+
+# Runs inside background workers, which don't have the script's functions. The mutex keeps two workers
+# that start together from compiling the same types twice.
+$script:NativeNetworkTypeLoader = @'
+if (-not ("NetForge.NetworkList" -as [type])) {
+    $nativeMutex = New-Object System.Threading.Mutex($false, "Local\NetForge.NativeNetworkType")
+    [void]$nativeMutex.WaitOne()
+    try {
+        if (-not ("NetForge.NetworkList" -as [type])) { Add-Type -TypeDefinition $NativeSource -Language CSharp -ErrorAction Stop }
+    } finally {
+        $nativeMutex.ReleaseMutex()
+        $nativeMutex.Dispose()
+    }
+}
+'@
 
 function Get-WlanFrequencyInfo {
     param([double]$FrequencyKhz)
@@ -7003,8 +7138,9 @@ function ConvertFrom-WlanScanResult {
 }
 
 function Get-WlanInterfaceState {
+    # Compiling would freeze the window, so until a worker has loaded the reader there's nothing to read.
+    if (-not (Test-NativeNetworkType)) { return $null }
     try {
-        Import-WlanApiType
         return ConvertFrom-WlanQueryResult -Result ([NetForge.Wlan]::GetConnections())
     } catch {
         Write-OperationLog -Action "Read WLAN interface status" -Result "Warning" -Detail $_.Exception.Message
@@ -7101,8 +7237,15 @@ function Complete-ConnectionStatusRefresh {
     if ($ErrorMessage) {
         Write-OperationLog -Action "Update connection status" -Result "Warning" -Detail $ErrorMessage
     } else {
-        Show-ConnectionStatusSnapshot -Snapshot @($Result)[0]
+        $snapshot = @($Result)[0]
+        if ($snapshot -and $snapshot.NativeError) {
+            # Auto-apply still runs, on the gateway alone.
+            $script:NativeTypeUnavailable = $true
+            Write-OperationLog -Action "Load native network readers" -Result "Warning" -Detail $snapshot.NativeError
+        }
+        Show-ConnectionStatusSnapshot -Snapshot $snapshot
     }
+    Invoke-DeferredAutoApply
 
     if ($script:ConnectionStatusRefreshPending) {
         $script:ConnectionStatusRefreshPending = $false
@@ -7121,7 +7264,7 @@ function Update-ConnectionStatus {
 
     $ps = [PowerShell]::Create()
     $ps.AddScript({
-        param([string]$WlanSource)
+        param([string]$NativeSource, [string]$NativeLoader)
 
         try {
             $adapters = @(Get-NetAdapter -ErrorAction Stop | Sort-Object Name)
@@ -7129,11 +7272,17 @@ function Update-ConnectionStatus {
             $defaultRoutes = @(Get-NetRoute -DestinationPrefix "0.0.0.0/0" -ErrorAction SilentlyContinue)
             $wlanResult = $null
             $wlanError = ""
+            $nativeError = ""
 
-            # 9 is NdisPhysicalMediumNative802_11. Without a Wi-Fi adapter up, the WLAN reader isn't compiled.
-            if (@($adapters | Where-Object { $_.Status -eq "Up" -and [int]$_.NdisPhysicalMedium -eq 9 }).Count -gt 0) {
+            try {
+                . ([scriptblock]::Create($NativeLoader))
+            } catch {
+                $nativeError = $_.Exception.Message
+            }
+
+            # 9 is NdisPhysicalMediumNative802_11.
+            if (-not $nativeError -and @($adapters | Where-Object { $_.Status -eq "Up" -and [int]$_.NdisPhysicalMedium -eq 9 }).Count -gt 0) {
                 try {
-                    if (-not ("NetForge.Wlan" -as [type])) { Add-Type -TypeDefinition $WlanSource -Language CSharp -ErrorAction Stop }
                     $wlanResult = [NetForge.Wlan]::GetConnections()
                 } catch {
                     $wlanError = $_.Exception.Message
@@ -7148,6 +7297,7 @@ function Update-ConnectionStatus {
                 DefaultRoutes = $defaultRoutes
                 WlanResult = $wlanResult
                 WlanError = $wlanError
+                NativeError = $nativeError
             }
         } catch {
             return [pscustomobject]@{
@@ -7158,9 +7308,10 @@ function Update-ConnectionStatus {
                 DefaultRoutes = @()
                 WlanResult = $null
                 WlanError = ""
+                NativeError = ""
             }
         }
-    }).AddArgument($script:WlanApiSource) | Out-Null
+    }).AddArgument($script:NativeNetworkSource).AddArgument($script:NativeNetworkTypeLoader) | Out-Null
 
     Start-BackgroundWork -PowerShell $ps -OnCompleted 'Complete-ConnectionStatusRefresh'
 }
@@ -7506,6 +7657,7 @@ function Complete-WifiNetworkScan {
         Show-WifiNetworkList -Networks @() -InterfaceName $null -Message "WiFi scan failed: $reason"
     }
     Show-WifiActionState
+    Invoke-DeferredAutoApply
 }
 
 function Invoke-WifiNetworkScan {
@@ -7520,10 +7672,10 @@ function Invoke-WifiNetworkScan {
 
     $ps = [PowerShell]::Create()
     $null = $ps.AddScript({
-        param([string]$WlanSource)
+        param([string]$NativeSource, [string]$NativeLoader)
 
         try {
-            if (-not ("NetForge.Wlan" -as [type])) { Add-Type -TypeDefinition $WlanSource -Language CSharp -ErrorAction Stop }
+            . ([scriptblock]::Create($NativeLoader))
             ,([pscustomobject]@{
                 Success = $true
                 Result = [NetForge.Wlan]::Scan(4000)
@@ -7536,7 +7688,7 @@ function Invoke-WifiNetworkScan {
                 Message = $_.Exception.Message
             })
         }
-    }).AddArgument($script:WlanApiSource)
+    }).AddArgument($script:NativeNetworkSource).AddArgument($script:NativeNetworkTypeLoader)
 
     Start-BackgroundWork -PowerShell $ps -OnCompleted 'Complete-WifiNetworkScan'
 }
@@ -11448,7 +11600,7 @@ function Get-ConfigExportManifest {
         [string]$Mode = "full"
     )
 
-    $redactedFields = @('Description', 'MatchSSID', 'MatchGatewayMac', 'ProxyServer', 'ProxyBypass', 'DefaultPrinterName', 'MappedDrives')
+    $redactedFields = @('Description', 'MatchSSID', 'MatchGatewayMac', 'MatchNetworkId', 'ProxyServer', 'ProxyBypass', 'DefaultPrinterName', 'MappedDrives')
     $included = @()
     $suppressed = @()
 
@@ -11988,8 +12140,23 @@ function Get-ProfileValidationResult {
         }
     }
 
-    if ($autoApply -and [string]::IsNullOrWhiteSpace($matchSsid) -and [string]::IsNullOrWhiteSpace($matchGatewayMac)) {
-        $errors += "Auto-apply profiles need a match SSID or gateway MAC."
+    $matchNetworkIdRaw = ([string](Get-ProfileProperty -ProfileData $ProfileData -Name "MatchNetworkId" -DefaultValue "")).Trim()
+    $matchNetworkId = ""
+    if (-not [string]::IsNullOrWhiteSpace($matchNetworkIdRaw)) {
+        $matchNetworkId = ConvertTo-NetworkIdText -NetworkId $matchNetworkIdRaw
+        if ([string]::IsNullOrEmpty($matchNetworkId)) {
+            $errors += Get-UiString -Key "validation.networkIdInvalid" -DefaultValue "Network ID must be a GUID, like the one Capture Current fills in."
+        }
+    }
+    $matchAllFields = ConvertTo-ProfileBoolean -Value (Get-ProfileProperty -ProfileData $ProfileData -Name "MatchAllFields" -DefaultValue $false) -DefaultValue $false
+    $priorityText = ([string](Get-ProfileProperty -ProfileData $ProfileData -Name "Priority" -DefaultValue "0")).Trim()
+    $priority = 0
+    if (-not [string]::IsNullOrEmpty($priorityText) -and -not [int]::TryParse($priorityText, [System.Globalization.NumberStyles]::Integer, [System.Globalization.CultureInfo]::InvariantCulture, [ref]$priority)) {
+        $errors += Get-UiString -Key "validation.priorityInvalid" -DefaultValue "Priority must be a whole number, like 0 or 10."
+    }
+
+    if ($autoApply -and [string]::IsNullOrWhiteSpace($matchSsid) -and [string]::IsNullOrWhiteSpace($matchGatewayMac) -and [string]::IsNullOrWhiteSpace($matchNetworkId)) {
+        $errors += Get-UiString -Key "validation.autoApplyNeedsMatch" -DefaultValue "Auto-apply profiles need a match SSID, gateway MAC or network ID."
     }
 
     $scheduleEnabled = ConvertTo-ProfileBoolean -Value (Get-ProfileProperty -ProfileData $ProfileData -Name "ScheduleEnabled" -DefaultValue $false) -DefaultValue $false
@@ -12105,6 +12272,9 @@ function Get-ProfileValidationResult {
         AutoApply = $autoApply
         MatchSSID = $matchSsid
         MatchGatewayMac = $matchGatewayMac
+        MatchNetworkId = $matchNetworkId
+        MatchAllFields = $matchAllFields
+        Priority = $priority
         ScheduleEnabled = $scheduleEnabled
         ScheduleTime = if ($scheduleEnabled) { $scheduleTime } else { "" }
         ScheduleDays = if ($scheduleEnabled) { ,([object[]]@($scheduleDays)) } else { ,([object[]]@()) }
@@ -13567,6 +13737,9 @@ function Load-ProfileToEditor {
     $script:chkProfileAutoApply.IsChecked = [bool]$profile.AutoApply
     $script:txtProfileMatchSsid.Text = if ($profile.MatchSSID) { $profile.MatchSSID } else { "" }
     $script:txtProfileGatewayMac.Text = if ($profile.MatchGatewayMac) { $profile.MatchGatewayMac } else { "" }
+    $script:txtProfileMatchNetworkId.Text = if ($profile.PSObject.Properties["MatchNetworkId"] -and $profile.MatchNetworkId) { [string]$profile.MatchNetworkId } else { "" }
+    $script:chkProfileMatchAll.IsChecked = [bool]($profile.PSObject.Properties["MatchAllFields"] -and $profile.MatchAllFields)
+    $script:txtProfilePriority.Text = [string](Get-ProfilePriority -ProfileData $profile)
     $script:chkProfileSchedule.IsChecked = [bool]$profile.ScheduleEnabled
     $script:txtProfileScheduleTime.Text = if ($profile.ScheduleTime) { $profile.ScheduleTime } else { "08:00" }
     $scheduleDaysText = ConvertTo-ProfileScheduleDaysText -Days $profile.ScheduleDays
@@ -13611,6 +13784,9 @@ function Save-Profile {
         AutoApply = [bool]$script:chkProfileAutoApply.IsChecked
         MatchSSID = $script:txtProfileMatchSsid.Text.Trim()
         MatchGatewayMac = $script:txtProfileGatewayMac.Text.Trim()
+        MatchNetworkId = $script:txtProfileMatchNetworkId.Text.Trim()
+        MatchAllFields = [bool]$script:chkProfileMatchAll.IsChecked
+        Priority = $script:txtProfilePriority.Text.Trim()
         ScheduleEnabled = [bool]$script:chkProfileSchedule.IsChecked
         ScheduleTime = $script:txtProfileScheduleTime.Text.Trim()
         ScheduleDays = $script:txtProfileScheduleDays.Text.Trim()
@@ -13816,40 +13992,78 @@ function Get-NetworkListManagerIdentity {
     }
 }
 
-function Test-NetworkListManagerMatch {
+function Select-DefaultRouteAdapter {
+    # The adapter Windows sends traffic through holds the default route with the lowest total metric.
     param(
-        [pscustomobject]$ProfileData,
-        [pscustomobject[]]$NlmNetworks
+        [object[]]$Adapters,
+        [object[]]$Routes
     )
 
-    $matchNetworkName = if ($ProfileData.PSObject.Properties['MatchNetworkName']) { ([string]$ProfileData.MatchNetworkName).Trim() } else { "" }
-    $matchNetworkId = if ($ProfileData.PSObject.Properties['MatchNetworkId']) { ([string]$ProfileData.MatchNetworkId).Trim() } else { "" }
-
-    if ([string]::IsNullOrWhiteSpace($matchNetworkName) -and [string]::IsNullOrWhiteSpace($matchNetworkId)) {
-        return [pscustomobject]@{ Matched = $false; MatchedBy = $null; MatchedNetwork = $null }
-    }
-
-    foreach ($network in $NlmNetworks) {
-        $nameMatch = (-not [string]::IsNullOrWhiteSpace($matchNetworkName)) -and ($network.Name -ieq $matchNetworkName)
-        $idMatch = (-not [string]::IsNullOrWhiteSpace($matchNetworkId)) -and ($network.NetworkId -ieq $matchNetworkId)
-
-        if ($nameMatch -or $idMatch) {
-            $matchedBy = @()
-            if ($nameMatch) { $matchedBy += "NetworkName" }
-            if ($idMatch) { $matchedBy += "NetworkId" }
-            return [pscustomobject]@{ Matched = $true; MatchedBy = ($matchedBy -join "+"); MatchedNetwork = $network }
+    $best = $null
+    $bestRoute = $null
+    $bestMetric = [long]::MaxValue
+    foreach ($route in @($Routes | Where-Object { $null -ne $_ })) {
+        $adapter = @($Adapters | Where-Object { $null -ne $_ -and $_.ifIndex -eq $route.InterfaceIndex }) | Select-Object -First 1
+        if ($null -eq $adapter) { continue }
+        $metric = [long]$route.RouteMetric + [long]$route.InterfaceMetric
+        if ($metric -lt $bestMetric) {
+            $best = $adapter
+            $bestRoute = $route
+            $bestMetric = $metric
         }
     }
 
-    return [pscustomobject]@{ Matched = $false; MatchedBy = $null; MatchedNetwork = $null }
+    if ($null -eq $best) {
+        $best = @($Adapters | Where-Object { $null -ne $_ }) | Select-Object -First 1
+    }
+    return [pscustomobject]@{ Adapter = $best; Route = $bestRoute }
+}
+
+function ConvertTo-NetworkIdText {
+    param([string]$NetworkId)
+
+    $parsed = [guid]::Empty
+    if ([guid]::TryParse(([string]$NetworkId).Trim(), [ref]$parsed) -and $parsed -ne [guid]::Empty) {
+        return $parsed.ToString("B").ToUpperInvariant()
+    }
+    return ""
+}
+
+function Get-AdapterNetworkId {
+    param(
+        $Adapter,
+        [object[]]$Connections
+    )
+
+    $adapterGuid = [guid]::Empty
+    if ($null -eq $Adapter -or -not [guid]::TryParse([string]$Adapter.InterfaceGuid, [ref]$adapterGuid)) { return "" }
+    foreach ($connection in @($Connections | Where-Object { $null -ne $_ })) {
+        $connectionGuid = [guid]::Empty
+        if ([guid]::TryParse([string]$connection.AdapterId, [ref]$connectionGuid) -and $connectionGuid -eq $adapterGuid) {
+            return ConvertTo-NetworkIdText -NetworkId ([string]$connection.NetworkId)
+        }
+    }
+    return ""
+}
+
+function Get-NetworkListConnections {
+    if (-not (Test-NativeNetworkType)) { return @() }
+    try {
+        return @([NetForge.NetworkList]::GetConnections())
+    } catch {
+        Write-OperationLog -Action "Read Network List Manager connections" -Result "Warning" -Detail $_.Exception.Message
+        return @()
+    }
 }
 
 function Get-CurrentNetworkSignature {
-    $activeAdapter = Get-CachedNetAdapterList | Where-Object { $_.Status -eq "Up" -and (Test-NetForgeAdapter -Adapter $_) } | Select-Object -First 1
-    if ($null -eq $activeAdapter) { return $null }
+    $upAdapters = @(Get-CachedNetAdapterList | Where-Object { $_.Status -eq "Up" -and (Test-NetForgeAdapter -Adapter $_) })
+    if ($upAdapters.Count -eq 0) { return $null }
 
-    $gateway = Get-NetRoute -InterfaceIndex $activeAdapter.ifIndex -DestinationPrefix "0.0.0.0/0" -ErrorAction SilentlyContinue | Select-Object -First 1
-    $gatewayIp = if ($gateway) { $gateway.NextHop } else { "" }
+    $defaultRoutes = @(Get-NetRoute -DestinationPrefix "0.0.0.0/0" -ErrorAction SilentlyContinue)
+    $choice = Select-DefaultRouteAdapter -Adapters $upAdapters -Routes $defaultRoutes
+    $activeAdapter = $choice.Adapter
+    $gatewayIp = if ($choice.Route) { [string]$choice.Route.NextHop } else { "" }
     $gatewayMac = ""
 
     if (Test-ValidIP -IP $gatewayIp) {
@@ -13882,6 +14096,8 @@ function Get-CurrentNetworkSignature {
         SsidUnavailable = $ssidUnavailable
         Gateway = $gatewayIp
         GatewayMac = $gatewayMac
+        NetworkId = Get-AdapterNetworkId -Adapter $activeAdapter -Connections (Get-NetworkListConnections)
+        NativeReady = Test-NativeNetworkType
     }
 }
 
@@ -13895,25 +14111,88 @@ function Invoke-CaptureProfileMatch {
     $script:chkProfileAutoApply.IsChecked = $true
     $script:txtProfileMatchSsid.Text = $signature.SSID
     $script:txtProfileGatewayMac.Text = $signature.GatewayMac
+    $script:txtProfileMatchNetworkId.Text = $signature.NetworkId
     Update-Status "Captured current network match fields" -Type Success
 }
 
-function Test-ProfileAutoApplyMatch {
+function Get-ProfilePriority {
+    param($ProfileData)
+
+    $value = 0
+    if ($null -ne $ProfileData -and $ProfileData.PSObject.Properties["Priority"] -and [int]::TryParse(([string]$ProfileData.Priority).Trim(), [ref]$value)) {
+        return $value
+    }
+    return 0
+}
+
+function Get-ProfileMatchResult {
+    # The one place that decides whether a profile fits the current network, for auto-apply and the inspector.
     param(
         [pscustomobject]$ProfileData,
         [pscustomobject]$Signature
     )
 
-    if (-not [bool]$ProfileData.AutoApply) { return $false }
-    if ($null -eq $Signature) { return $false }
+    if (-not [bool]$ProfileData.AutoApply) {
+        return [pscustomobject]@{ Matched = $false; Status = "Disabled"; Reason = "Auto-apply not enabled."; MatchedBy = @() }
+    }
+    if ($null -eq $Signature) {
+        return [pscustomobject]@{ Matched = $false; Status = "NoNetwork"; Reason = "No active network signature."; MatchedBy = @() }
+    }
 
-    $matchSsid = if ($ProfileData.MatchSSID) { $ProfileData.MatchSSID.Trim() } else { "" }
+    $matchSsid = if ($ProfileData.MatchSSID) { ([string]$ProfileData.MatchSSID).Trim() } else { "" }
     $matchGatewayMac = if ($ProfileData.MatchGatewayMac) { ConvertTo-CleanMacAddress -MacAddress $ProfileData.MatchGatewayMac } else { "" }
+    $matchNetworkId = if ($ProfileData.PSObject.Properties["MatchNetworkId"]) { ConvertTo-NetworkIdText -NetworkId ([string]$ProfileData.MatchNetworkId) } else { "" }
+    $matchAll = $ProfileData.PSObject.Properties["MatchAllFields"] -and [bool]$ProfileData.MatchAllFields
 
-    $ssidMatches = (-not [string]::IsNullOrWhiteSpace($matchSsid)) -and ($Signature.SSID -ieq $matchSsid)
-    $gatewayMatches = (-not [string]::IsNullOrWhiteSpace($matchGatewayMac)) -and ($Signature.GatewayMac -eq $matchGatewayMac)
+    $rules = @()
+    if ($matchSsid) {
+        $rules += [pscustomobject]@{ Label = "SSID"; Rule = "SSID=$matchSsid"; Matched = ([string]$Signature.SSID -ieq $matchSsid) }
+    }
+    if ($matchGatewayMac) {
+        $rules += [pscustomobject]@{ Label = "Gateway MAC"; Rule = "GW=$matchGatewayMac"; Matched = ([string]$Signature.GatewayMac -eq $matchGatewayMac) }
+    }
+    if ($matchNetworkId) {
+        $rules += [pscustomobject]@{ Label = "Network ID"; Rule = "NetworkId=$matchNetworkId"; Matched = ((ConvertTo-NetworkIdText -NetworkId ([string]$Signature.NetworkId)) -eq $matchNetworkId) }
+    }
 
-    return ($ssidMatches -or $gatewayMatches)
+    if ($rules.Count -eq 0) {
+        return [pscustomobject]@{ Matched = $false; Status = "NoMatch"; Reason = "Rules: No match rules"; MatchedBy = @() }
+    }
+
+    $matchedLabels = @($rules | Where-Object { $_.Matched } | ForEach-Object { $_.Label })
+    $matched = if ($matchAll) { $matchedLabels.Count -eq $rules.Count } else { $matchedLabels.Count -gt 0 }
+    $allNote = if ($matchAll -and $rules.Count -gt 1) { " " + (Get-UiString -Key "message.inspectorAllFields" -DefaultValue "Every filled field must match.") } else { "" }
+
+    if ($matched) {
+        return [pscustomobject]@{ Matched = $true; Status = "Matched"; Reason = "Matched by $($matchedLabels -join ' + ').$allNote"; MatchedBy = $matchedLabels }
+    }
+
+    $ruleText = "Rules: " + (@($rules | ForEach-Object { $_.Rule }) -join ", ") + $allNote
+    if ($matchSsid -and [bool]$Signature.SsidUnavailable) {
+        $unavailable = Get-UiString -Key "message.inspectorSsidUnavailable" -DefaultValue "SSID unavailable because Windows location access is off."
+        return [pscustomobject]@{ Matched = $false; Status = "SsidUnavailable"; Reason = "$unavailable $ruleText"; MatchedBy = $matchedLabels }
+    }
+    return [pscustomobject]@{ Matched = $false; Status = "NoMatch"; Reason = $ruleText; MatchedBy = $matchedLabels }
+}
+
+function Select-AutoApplyProfile {
+    # Higher priority wins. A tie goes to the name that sorts first, so the choice never depends on file order.
+    param(
+        [object[]]$Profiles,
+        [pscustomobject]$Signature
+    )
+
+    $candidates = @()
+    foreach ($candidate in @($Profiles | Where-Object { $null -ne $_ })) {
+        $result = Get-ProfileMatchResult -ProfileData $candidate -Signature $Signature
+        if ($result.Matched) {
+            $candidates += [pscustomobject]@{ Profile = $candidate; Result = $result; Priority = Get-ProfilePriority -ProfileData $candidate; Name = [string]$candidate.Name }
+        }
+    }
+
+    $ordered = @($candidates | Sort-Object -Property @{ Expression = "Priority"; Descending = $true }, @{ Expression = "Name"; Descending = $false })
+    $winner = if ($ordered.Count -gt 0) { $ordered[0] } else { $null }
+    return [pscustomobject]@{ Winner = $winner; Matches = $ordered }
 }
 
 function Get-NetworkSignatureKey {
@@ -13968,8 +14247,25 @@ function Invoke-ApplyProfileObject {
     return $false
 }
 
+function Invoke-DeferredAutoApply {
+    if ([string]::IsNullOrEmpty($script:AutoApplyDeferredTrigger)) { return }
+    if (-not (Test-NativeNetworkType) -and -not $script:NativeTypeUnavailable) { return }
+
+    $trigger = $script:AutoApplyDeferredTrigger
+    $script:AutoApplyDeferredTrigger = ""
+    Invoke-AutoApplyProfile -Trigger $trigger
+}
+
 function Invoke-AutoApplyProfile {
     param([string]$Trigger = "FallbackTimer")
+
+    if (-not (Test-NativeNetworkType) -and -not $script:NativeTypeUnavailable) {
+        # The SSID and network ID come from readers a background worker is still compiling. It runs this
+        # again when it's done, so a lower-priority match on the gateway alone can't win in the meantime.
+        $script:AutoApplyDeferredTrigger = $Trigger
+        Write-OperationLog -Action "Profile auto-apply" -Result "Deferred" -Detail "Trigger=$Trigger"
+        return
+    }
 
     $signature = Get-CurrentNetworkSignature
     if ($null -eq $signature) {
@@ -13981,29 +14277,42 @@ function Invoke-AutoApplyProfile {
     }
 
     $signatureKey = Get-NetworkSignatureKey -Signature $signature
-    $profiles = Get-Profiles
-    foreach ($candidate in $profiles) {
-        if (-not (Test-ProfileAutoApplyMatch -ProfileData $candidate -Signature $signature)) { continue }
-
-        $attemptKey = "$($candidate.Name)|$signatureKey"
-        if ($script:LastAutoApplyAttemptKey -eq $attemptKey) {
-            Write-OperationLog -Action "Profile auto-apply" -Result "Skipped" -Detail "Trigger=$Trigger; Profile=$($candidate.Name); unchanged signature"
-            return
-        }
-
-        Write-OperationLog -Action "Profile auto-apply" -Result "Matched" -Detail "Trigger=$Trigger; Profile=$($candidate.Name); Signature=$signatureKey"
-        $applied = Invoke-ApplyProfileObject -ProfileData $candidate -Adapter $signature.Adapter -Source "Auto"
-        if ($applied) {
-            $script:LastAutoApplyAttemptKey = $attemptKey
-            $script:LastAutoApplySignature = $signatureKey
-        }
+    $selection = Select-AutoApplyProfile -Profiles (Get-Profiles) -Signature $signature
+    if ($null -eq $selection.Winner) {
+        $script:LastAutoAppliedProfile = ""
+        $script:LastAutoApplySignature = ""
+        $script:LastAutoApplyAttemptKey = ""
+        Write-OperationLog -Action "Profile auto-apply" -Result "NoMatch" -Detail "Trigger=$Trigger; Signature=$signatureKey"
         return
     }
 
-    $script:LastAutoAppliedProfile = ""
-    $script:LastAutoApplySignature = ""
-    $script:LastAutoApplyAttemptKey = ""
-    Write-OperationLog -Action "Profile auto-apply" -Result "NoMatch" -Detail "Trigger=$Trigger; Signature=$signatureKey"
+    $candidate = $selection.Winner.Profile
+    if (@($selection.Matches).Count -gt 1) {
+        $skipped = @($selection.Matches | Select-Object -Skip 1 | ForEach-Object { $_.Name }) -join ", "
+        Write-OperationLog -Action "Profile auto-apply" -Result "MultipleMatches" -Detail "Trigger=$Trigger; Applying=$($candidate.Name); Skipped=$skipped"
+    }
+
+    $attemptKey = "$($candidate.Name)|$signatureKey"
+    if ($script:LastAutoApplyAttemptKey -eq $attemptKey) {
+        Write-OperationLog -Action "Profile auto-apply" -Result "Skipped" -Detail "Trigger=$Trigger; Profile=$($candidate.Name); unchanged signature"
+        return
+    }
+
+    # Windows can raise several network events for one change, so a profile waits before it applies again.
+    $now = Get-Date
+    $lastAttempt = $script:AutoApplyLastAttempt[[string]$candidate.Name]
+    if ($null -ne $lastAttempt -and ($now - $lastAttempt).TotalSeconds -lt $script:AutoApplyCooldownSec -and ($now - $lastAttempt).TotalSeconds -ge 0) {
+        Write-OperationLog -Action "Profile auto-apply" -Result "Cooldown" -Detail "Trigger=$Trigger; Profile=$($candidate.Name)"
+        return
+    }
+    $script:AutoApplyLastAttempt[[string]$candidate.Name] = $now
+
+    Write-OperationLog -Action "Profile auto-apply" -Result "Matched" -Detail "Trigger=$Trigger; Profile=$($candidate.Name); Signature=$signatureKey"
+    $applied = Invoke-ApplyProfileObject -ProfileData $candidate -Adapter $signature.Adapter -Source "Auto"
+    if ($applied) {
+        $script:LastAutoApplyAttemptKey = $attemptKey
+        $script:LastAutoApplySignature = $signatureKey
+    }
 }
 
 function Get-ScheduledProfileAdapter {
@@ -14062,46 +14371,42 @@ function Format-AutoApplyInspectorLine {
     param(
         [pscustomobject]$ProfileData,
         [pscustomobject]$Signature,
-        [string]$LastAppliedName = ""
+        [string]$LastAppliedName = "",
+        [pscustomobject]$Selection = $null
     )
 
     $name = [string]$ProfileData.Name
-    $autoApply = [bool]$ProfileData.AutoApply
-    $matchSsid = if ($ProfileData.MatchSSID) { $ProfileData.MatchSSID.Trim() } else { "" }
-    $matchGateway = if ($ProfileData.MatchGatewayMac) { ConvertTo-CleanMacAddress -MacAddress $ProfileData.MatchGatewayMac } else { "" }
-
-    if (-not $autoApply) {
-        return [pscustomobject]@{ Name = $name; Status = "Disabled"; Reason = "Auto-apply not enabled." }
+    $result = Get-ProfileMatchResult -ProfileData $ProfileData -Signature $Signature
+    if (-not $result.Matched) {
+        return [pscustomobject]@{ Name = $name; Status = $result.Status; Reason = $result.Reason }
     }
 
-    if ($null -eq $Signature) {
-        return [pscustomobject]@{ Name = $name; Status = "NoNetwork"; Reason = "No active network signature." }
-    }
-
-    $ssidMatch = (-not [string]::IsNullOrWhiteSpace($matchSsid)) -and ($Signature.SSID -ieq $matchSsid)
-    $gatewayMatch = (-not [string]::IsNullOrWhiteSpace($matchGateway)) -and ($Signature.GatewayMac -eq $matchGateway)
-    $matched = $ssidMatch -or $gatewayMatch
-
-    if (-not $matched) {
-        $ruleParts = @()
-        if (-not [string]::IsNullOrWhiteSpace($matchSsid)) { $ruleParts += "SSID=$matchSsid" }
-        if (-not [string]::IsNullOrWhiteSpace($matchGateway)) { $ruleParts += "GW=$matchGateway" }
-        $ruleText = if ($ruleParts.Count -gt 0) { $ruleParts -join ", " } else { "No match rules" }
-        if (-not [string]::IsNullOrWhiteSpace($matchSsid) -and [bool]$Signature.SsidUnavailable) {
-            $unavailable = Get-UiString -Key "message.inspectorSsidUnavailable" -DefaultValue "SSID unavailable because Windows location access is off."
-            return [pscustomobject]@{ Name = $name; Status = "SsidUnavailable"; Reason = "$unavailable Rules: $ruleText" }
+    $status = if ($name -eq $LastAppliedName) { "Active" } else { "Matched" }
+    $reason = $result.Reason
+    $ranked = if ($null -ne $Selection) { @($Selection.Matches) } else { @() }
+    if ($ranked.Count -gt 1 -and $null -ne $Selection.Winner) {
+        $priority = Get-ProfilePriority -ProfileData $ProfileData
+        $winner = $Selection.Winner
+        if ($winner.Name -eq $name) {
+            $others = @($ranked | Select-Object -Skip 1)
+            $otherNames = @($others | ForEach-Object { "'$($_.Name)'" }) -join ", "
+            $tie = @($others | Where-Object { $_.Priority -eq $priority }).Count -gt 0
+            $reason += " " + $(if ($tie) {
+                (Get-UiString -Key "message.inspectorWinsByName" -DefaultValue "Wins over {0}: same priority ({1}), first by name.") -f $otherNames, $priority
+            } else {
+                (Get-UiString -Key "message.inspectorWinsByPriority" -DefaultValue "Wins over {0} with priority {1}.") -f $otherNames, $priority
+            })
+        } else {
+            $status = "Outranked"
+            $reason += " " + $(if ($winner.Priority -gt $priority) {
+                (Get-UiString -Key "message.inspectorLosesByPriority" -DefaultValue "'{0}' wins with a higher priority ({1} vs {2}).") -f $winner.Name, $winner.Priority, $priority
+            } else {
+                (Get-UiString -Key "message.inspectorLosesByName" -DefaultValue "'{0}' wins: same priority ({1}), first by name.") -f $winner.Name, $priority
+            })
         }
-        return [pscustomobject]@{ Name = $name; Status = "NoMatch"; Reason = "Rules: $ruleText" }
     }
 
-    $matchParts = @()
-    if ($ssidMatch) { $matchParts += "SSID" }
-    if ($gatewayMatch) { $matchParts += "Gateway MAC" }
-    $matchText = $matchParts -join " + "
-
-    $isLast = ($name -eq $LastAppliedName)
-    $status = if ($isLast) { "Active" } else { "Matched" }
-    return [pscustomobject]@{ Name = $name; Status = $status; Reason = "Matched by $matchText." }
+    return [pscustomobject]@{ Name = $name; Status = $status; Reason = $reason }
 }
 
 function Format-AutoApplyInspectorReport {
@@ -14124,6 +14429,7 @@ function Format-AutoApplyInspectorReport {
         }
         if ($Signature.Gateway) { $sigParts += "GW: $($Signature.Gateway)" }
         if ($Signature.GatewayMac) { $sigParts += "GW MAC: $($Signature.GatewayMac)" }
+        if ($Signature.NetworkId) { $sigParts += "Network ID: $($Signature.NetworkId)" }
         $parts += "Network: " + ($sigParts -join " | ")
     } else {
         $parts += "Network: No active connection."
@@ -14151,6 +14457,7 @@ function Format-AutoApplyInspectorReport {
         $label = switch ($line.Status) {
             "Active"    { "[ACTIVE]" }
             "Matched"   { "[MATCH]" }
+            "Outranked" { "[SKIP]" }
             "NoMatch"   { "[--]" }
             "SsidUnavailable" { "[N/A]" }
             "Disabled"  { "[OFF]" }
@@ -14168,10 +14475,11 @@ function Invoke-RefreshAutoApplyInspector {
         $signature = Get-CurrentNetworkSignature
         $profiles = Get-Profiles
         $lastApplied = $script:LastAutoAppliedProfile
+        $selection = Select-AutoApplyProfile -Profiles $profiles -Signature $signature
 
         $lines = @()
         foreach ($profile in $profiles) {
-            $lines += Format-AutoApplyInspectorLine -ProfileData $profile -Signature $signature -LastAppliedName $lastApplied
+            $lines += Format-AutoApplyInspectorLine -ProfileData $profile -Signature $signature -LastAppliedName $lastApplied -Selection $selection
         }
 
         $nextScheduled = $null
@@ -14335,6 +14643,8 @@ function Show-ProfileDiff {
     Add-DiffLine -Label "Schedule" -CurrentValue "--" -TargetValue $schedulePreview
     Add-DiffLine -Label "Match SSID" -CurrentValue "--" -TargetValue $script:txtProfileMatchSsid.Text.Trim()
     Add-DiffLine -Label "Gateway MAC" -CurrentValue "--" -TargetValue (ConvertTo-CleanMacAddress -MacAddress $script:txtProfileGatewayMac.Text)
+    Add-DiffLine -Label "Network ID" -CurrentValue "--" -TargetValue $script:txtProfileMatchNetworkId.Text.Trim()
+    Add-DiffLine -Label "Priority" -CurrentValue "--" -TargetValue $script:txtProfilePriority.Text.Trim()
     if ($script:chkProfileNetworkCategory.IsChecked) {
         $currentProfile = Get-NetConnectionProfile -InterfaceIndex $adapter.ifIndex -ErrorAction SilentlyContinue | Select-Object -First 1
         $currentCategory = if ($currentProfile) { [string]$currentProfile.NetworkCategory } else { "" }
@@ -17504,6 +17814,7 @@ function New-DiagnosticsRedactionReport {
             MappedDrivePaths = 0
             SSIDs = 0
             GatewayMacs = 0
+            NetworkIds = 0
             LocalPaths = 0
             AdapterNames = 0
             HostNames = 0
@@ -17616,7 +17927,7 @@ function Get-DiagnosticsRedactionValues {
     )
 
     $lists = @{}
-    foreach ($name in "ProxyServers", "SharePaths", "HostNames", "SSIDs", "GatewayMacs", "LocalPaths", "AdapterNames", "ProfileNames") {
+    foreach ($name in "ProxyServers", "SharePaths", "HostNames", "SSIDs", "GatewayMacs", "NetworkIds", "LocalPaths", "AdapterNames", "ProfileNames") {
         $lists[$name] = New-Object System.Collections.Generic.List[string]
     }
 
@@ -17629,6 +17940,7 @@ function Get-DiagnosticsRedactionValues {
         Add-DiagnosticsValue -List $lists.ProfileNames -Value ([string](Get-ProfileProperty -ProfileData $profile -Name "Name" -DefaultValue ""))
         Add-DiagnosticsValue -List $lists.SSIDs -Value ([string](Get-ProfileProperty -ProfileData $profile -Name "MatchSSID" -DefaultValue ""))
         Add-DiagnosticsValue -List $lists.GatewayMacs -Value ([string](Get-ProfileProperty -ProfileData $profile -Name "MatchGatewayMac" -DefaultValue ""))
+        Add-DiagnosticsValue -List $lists.NetworkIds -Value ([string](Get-ProfileProperty -ProfileData $profile -Name "MatchNetworkId" -DefaultValue ""))
     }
     if ($Snapshot -and $Snapshot.Environment) {
         $proxyTexts += $Snapshot.Environment.Proxy.Server
@@ -17704,6 +18016,7 @@ function Get-DiagnosticsRedactionRules {
     foreach ($rule in Get-DiagnosticsLogNameRules) { & $addRule $rule.Category $rule.Pattern $rule.Replacement }
     & $addValues "SSIDs" $Values.SSIDs '[redacted-ssid]'
     & $addValues "GatewayMacs" $Values.GatewayMacs '[redacted-mac]'
+    & $addValues "NetworkIds" $Values.NetworkIds '[redacted-network-id]'
     & $addRule "GatewayMacs" '\b(?:[0-9a-f]{2}[:-]){5}[0-9a-f]{2}\b|(?<!hash )\b[0-9a-f]{12}\b' '[redacted-mac]'
     & $addRule "LocalPaths" "(?<![\p{L}\p{N}])[A-Z]:\\(?!Windows\\|Program Files)$pathEnd" '[redacted-path]'
     & $addValues "LocalPaths" $Values.LocalPaths '[redacted-path]'
@@ -17757,6 +18070,7 @@ function ConvertTo-DiagnosticsRedactedObject {
             '^(ProxyServer|ProxyBypass|ProxyBypassList|Server|Bypass)$' { "ProxyServers" }
             '^(MatchSSID|SSID)$' { "SSIDs" }
             '^(MatchGatewayMac|GatewayMac|MacAddress)$' { "GatewayMacs" }
+            '^(MatchNetworkId|NetworkId)$' { "NetworkIds" }
             '^RemotePath$' { "MappedDrivePaths" }
         }
         if (-not $category -or [string]::IsNullOrWhiteSpace($InputObject)) {
@@ -17767,6 +18081,7 @@ function ConvertTo-DiagnosticsRedactedObject {
             ProxyServers = "[redacted-proxy]"
             SSIDs = "[redacted-ssid]"
             GatewayMacs = "[redacted-mac]"
+            NetworkIds = "[redacted-network-id]"
             MappedDrivePaths = "\\[redacted-host]\[redacted-share]"
         }[$category]
     }
@@ -17824,7 +18139,7 @@ function New-DiagnosticsExportManifest {
             [pscustomobject]@{ Name = "Profiles"; Count = @($ProfileFiles).Count; Redacted = [bool]$PrivacyMode },
             [pscustomobject]@{ Name = "redaction-report.json"; Count = 1; Redacted = $false }
         )
-        RedactionCategories = @("WebhookUrls", "ProxyServers", "MappedDrivePaths", "SSIDs", "GatewayMacs", "LocalPaths", "AdapterNames", "HostNames", "ProfileNames")
+        RedactionCategories = @("WebhookUrls", "ProxyServers", "MappedDrivePaths", "SSIDs", "GatewayMacs", "NetworkIds", "LocalPaths", "AdapterNames", "HostNames", "ProfileNames")
     }
 }
 
@@ -18235,6 +18550,9 @@ $btnNewProfile.Add_Click({
     $script:chkProfileAutoApply.IsChecked = $false
     $script:txtProfileMatchSsid.Text = ""
     $script:txtProfileGatewayMac.Text = ""
+    $script:txtProfileMatchNetworkId.Text = ""
+    $script:chkProfileMatchAll.IsChecked = $false
+    $script:txtProfilePriority.Text = "0"
     $script:chkProfileSchedule.IsChecked = $false
     $script:txtProfileScheduleTime.Text = "08:00"
     $script:txtProfileScheduleDays.Text = "Every day"
