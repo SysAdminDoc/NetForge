@@ -375,3 +375,35 @@ Describe 'Rendered window in every theme' {
         $script:Render.UniqueTabIndexes | Should -Be $script:Render.TabIndexCount
     }
 }
+
+Describe 'Long network work leaves the window responsive' {
+    BeforeAll {
+        $appPath = New-AppUnderTest -RepoRoot $script:RepoRoot -WorkPath (Join-Path $TestDrive 'app-responsive') -DriverPath (Join-Path $PSScriptRoot 'runtime\Responsive.driver.ps1')
+        $script:Run = Invoke-AppUnderTest -AppPath $appPath -LaunchMode File
+        $script:Run.ExitCode | Should -Be 0 -Because $script:Run.Console
+        $script:Responsive = $script:Run.Report.Responsive
+    }
+
+    It 'checks DNS servers that never answer without holding the window' {
+        $script:Responsive.PreviewShown | Should -BeTrue
+        $script:Responsive.Dialog | Should -Match 'UDP fallback state: 0 of 2'
+        # Two silent servers at 900 ms each used to hold the window that long before the dialog.
+        $script:Responsive.PreviewMs | Should -BeGreaterThan 1500
+        $script:Responsive.ApplyReturnMs | Should -BeLessThan 300
+        $script:Responsive.DnsMaxGapMs | Should -BeLessThan 1000
+        $script:Responsive.ButtonOffDuringCheck | Should -BeTrue
+        $script:Responsive.ApplyButtonBack | Should -BeTrue
+    }
+
+    It 'releases and renews in the background and reports a renew that failed' {
+        $script:Responsive.ReleaseReturnMs | Should -BeLessThan 300
+        $script:Responsive.ReleaseMaxGapMs | Should -BeLessThan 1000
+        $script:Responsive.ReleaseButtonsOff | Should -BeTrue
+        $script:Responsive.ReleaseDone | Should -BeTrue
+        $script:Responsive.ReleaseStatus | Should -Be 'IP released on Test adapter'
+        $script:Responsive.ReleaseOutput | Should -Match 'Released Test adapter'
+        $script:Responsive.ReleaseRefreshes | Should -Be 1
+        $script:Responsive.RenewDone | Should -BeTrue
+        $script:Responsive.RenewStatus | Should -Match '^Error renewing IP: An error occurred while renewing interface Test adapter'
+    }
+}

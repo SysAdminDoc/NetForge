@@ -76,6 +76,10 @@ All notable changes to NetForge will be documented in this file.
 - Profiles and the IP tab take extra IPv4 addresses, and a fixed address can sit beside a DHCP lease.
 - The IP tab can find a free address. It asks each address in a range who owns it over ARP, lists the ones that answered and suggests one that didn't. With no range typed it stops after five silent addresses, so it doesn't spend ten minutes walking the whole subnet.
 - With Spanish selected, status bar messages and pop-up dialogs are in Spanish too. Until now they stayed in English while the rest of the window was translated. The operation log keeps English so support can read it.
+- Release IP, Renew IP, Flush DNS, NSLookup, the Winsock, TCP/IP and full network resets, Restore Firewall Backup and adapter Enable and Disable run in the background now, so the window keeps responding while Windows works. Their buttons stay greyed out until they finish.
+- Apply DNS checks the new servers in the background before it asks you to confirm. Servers that don't answer no longer freeze the window for a few seconds.
+- Fixed a release or renew that Windows couldn't finish, like one waiting on a DHCP server that never answered, being reported as done. The status bar now shows the error Windows gave.
+- Auto-apply and the auto-apply inspector no longer stall the window for half a second while they look up the gateway's MAC address.
 
 ## [v1.58.1] - 2026-09-28
 

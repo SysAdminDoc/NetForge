@@ -26,8 +26,8 @@ $traceShown = Wait-AppCondition -TimeoutSeconds 20 -Condition { $script:txtStatu
 Add-TestResult -Name 'Overtaken' -Data @{ TraceShown = $traceShown; Output = $script:txtDiagOutput.Text; Status = $script:txtStatusBar.Text }
 
 # A trace keeps running behind the other tools, and four tools finish after a lookup has shown its
-# result. The lookup is a stand-in, so nothing asks a real DNS server.
-function nslookup { return 'stand-in lookup' }
+# result. The lookup is a stand-in in its worker, so nothing asks a real DNS server.
+$script:WorkerPrelude += "`nfunction nslookup { 'stand-in lookup' }"
 Invoke-ButtonClick $script:btnMtrTrace
 $traceStarted = Wait-AppCondition -TimeoutSeconds 20 -Condition { $script:txtDiagOutput.Text -match 'Cycle: 1' }
 $script:LateResults = New-Object System.Collections.ArrayList
@@ -36,7 +36,8 @@ Invoke-ButtonClick $script:btnReachabilityWizard
 Invoke-ButtonClick $script:btnPortScan
 Invoke-ButtonClick $script:btnNslookup
 $allDone = Wait-AppCondition -TimeoutSeconds 30 -Condition {
-    if ($script:txtDiagOutput.Text -notmatch '^stand-in lookup') { [void]$script:LateResults.Add($script:txtDiagOutput.Text) }
+    # The lookup's own "Running NSLookup" line shows until its worker answers.
+    if ($script:txtDiagOutput.Text -notmatch '^(stand-in lookup|Running NSLookup for )') { [void]$script:LateResults.Add($script:txtDiagOutput.Text) }
     $script:MtrOutput -match 'Cycle: [2-9]' -and $script:btnReachabilityWizard.IsEnabled -and $script:btnPortScan.IsEnabled
 }
 Invoke-ButtonClick $script:btnMtrTrace

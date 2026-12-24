@@ -3522,10 +3522,11 @@ Describe 'Hosts file saving' {
 Describe 'Firewall policy backup' {
     BeforeAll {
         Add-Type -AssemblyName PresentationFramework
-        Import-NetForgeFunction -Name @('Get-FirewallBackupFolder', 'Backup-FirewallPolicy', 'Restore-FirewallBackup', 'Invoke-NetworkReset')
+        Import-NetForgeFunction -Name @('Get-FirewallBackupFolder', 'Backup-FirewallPolicy', 'Get-ResetButtons', 'Invoke-NetworkResetSteps', 'Complete-NetworkReset', 'Invoke-FirewallRestoreSteps', 'Complete-FirewallRestore', 'Get-WorkerFunctionScript')
         function global:Show-MessageBox { param($Message, $Title, $Buttons, $Icon) return [System.Windows.MessageBoxResult]::Yes }
         function global:Update-Status { param($Message, $Type) $script:FirewallStatus = "$Type|$Message" }
         function global:Set-DiagOutput { param($Text) $script:FirewallOutput = $Text }
+        function global:Set-DiagResult { param($Text) $script:FirewallOutput = $Text }
         function global:Write-OperationLog { param($Action, $Result, $Detail) }
         # Stands in for netsh.exe. An export writes the file it is given, unless the test makes it fail.
         function global:netsh {
@@ -3546,16 +3547,32 @@ Describe 'Firewall policy backup' {
     }
 
     AfterAll {
-        'Show-MessageBox', 'Update-Status', 'Set-DiagOutput', 'Write-OperationLog', 'netsh' | ForEach-Object { Remove-Item -LiteralPath "function:global:$_" -ErrorAction SilentlyContinue }
+        'Show-MessageBox', 'Update-Status', 'Set-DiagOutput', 'Set-DiagResult', 'Write-OperationLog', 'netsh' | ForEach-Object { Remove-Item -LiteralPath "function:global:$_" -ErrorAction SilentlyContinue }
     }
 
     It 'saves the rules before a full reset and shows where they are' {
-        Invoke-NetworkReset
+        $reset = Invoke-NetworkResetSteps -BackupFolder (Get-FirewallBackupFolder)
+        Complete-NetworkReset -Result $reset -State @{}
 
         $saved = @(Get-ChildItem -LiteralPath (Join-Path $script:ConfigPath 'FirewallBackups') -Filter 'firewall-*.wfw')
         $saved.Count | Should -Be 1
         $script:NetshCalls | Should -Be @("advfirewall export $($saved[0].FullName)", 'winsock reset', 'int ip reset', 'advfirewall reset')
         $script:FirewallStatus | Should -Match ([regex]::Escape($saved[0].FullName))
+    }
+
+    It 'gives a worker every function the reset steps need' {
+        $worker = [PowerShell]::Create()
+        try {
+            [void]$worker.AddScript('function netsh { $global:LASTEXITCODE = 0; if ($args[1] -eq ''export'') { [System.IO.File]::WriteAllText($args[2], ''policy'') }; ''Ok.'' }' + "`n" + (Get-WorkerFunctionScript -Name @('Backup-FirewallPolicy', 'Invoke-NetworkResetSteps')))
+            [void]$worker.AddStatement().AddCommand('Invoke-NetworkResetSteps').AddParameter('BackupFolder', (Join-Path $script:ConfigPath 'worker'))
+            $reset = @($worker.Invoke())[-1]
+        } finally {
+            $worker.Dispose()
+        }
+
+        $reset.Completed | Should -BeTrue
+        $reset.Output | Should -Match 'Firewall Reset'
+        Test-Path -LiteralPath $reset.Backup | Should -BeTrue
     }
 
     It 'resets nothing when the rules can''t be saved (<Case>)' -ForEach @(
@@ -3564,14 +3581,14 @@ Describe 'Firewall policy backup' {
     ) {
         $script:NetshFails = $Fails
         $script:NetshWritesNothing = $WritesNothing
-        Invoke-NetworkReset
+        Complete-NetworkReset -Result (Invoke-NetworkResetSteps -BackupFolder (Get-FirewallBackupFolder)) -State @{}
 
         $script:NetshCalls.Count | Should -Be 1
         $script:FirewallStatus | Should -Match '^Error\|Full network reset stopped before changing anything\.'
     }
 
     It 'saves the current rules, then imports the chosen file' {
-        Restore-FirewallBackup -Path 'C:\Backups\old rules.wfw'
+        Complete-FirewallRestore -Result (Invoke-FirewallRestoreSteps -Path 'C:\Backups\old rules.wfw' -BackupFolder (Get-FirewallBackupFolder)) -State @{}
 
         $script:NetshCalls.Count | Should -Be 2
         $script:NetshCalls[0] | Should -Match '^advfirewall export '
@@ -3581,7 +3598,9 @@ Describe 'Firewall policy backup' {
 
     It 'says so when the import fails' {
         $script:NetshFails = 'import'
-        Restore-FirewallBackup -Path 'C:\Backups\old.wfw'
+        $failure = $null
+        try { [void](Invoke-FirewallRestoreSteps -Path 'C:\Backups\old.wfw' -BackupFolder (Get-FirewallBackupFolder)) } catch { $failure = $_.Exception.Message }
+        Complete-FirewallRestore -Result $null -ErrorMessage $failure -State @{}
 
         $script:FirewallStatus | Should -Match '^Error\|Firewall rules not restored\..*Access is denied\.'
     }
@@ -5231,5 +5250,36 @@ Describe 'Free address finder' {
 
         $full = & (Get-ArpProbeScript) -Addresses @('10.0.0.2', '10.0.0.3') -SourceAddress '10.0.0.1' -DelayMilliseconds 1 -Sender $sender
         $full.StoppedEarly | Should -BeFalse
+    }
+}
+
+Describe 'Gateway MAC lookup' {
+    BeforeAll {
+        Import-NetForgeFunction -Name @('Request-GatewayNeighbor')
+        function global:Write-OperationLog { param($Action, $Result, $Detail) }
+    }
+
+    AfterAll {
+        Remove-Item -LiteralPath 'function:global:Write-OperationLog' -ErrorAction SilentlyContinue
+    }
+
+    It 'waits a moment for ARP instead of a whole ping timeout, and never stacks pings' {
+        $script:GatewayNeighborPing = $null
+        # A documentation address that nothing answers.
+        $watch = [System.Diagnostics.Stopwatch]::StartNew()
+        Request-GatewayNeighbor -GatewayIp '192.0.2.1' -WaitMilliseconds 80
+        $watch.ElapsedMilliseconds | Should -BeLessThan 400
+        $first = $script:GatewayNeighborPing
+        $first | Should -Not -BeNullOrEmpty
+
+        Request-GatewayNeighbor -GatewayIp '192.0.2.1' -WaitMilliseconds 80
+        if (-not $first.Task.IsCompleted) { [object]::ReferenceEquals($script:GatewayNeighborPing, $first) | Should -BeTrue }
+
+        # A ping nothing answers can also fault at once when there's no route; both are fine here.
+        try { [void]$first.Task.Wait(2000) } catch [System.AggregateException] { $first.Task.IsFaulted | Should -BeTrue }
+        Request-GatewayNeighbor -GatewayIp '192.0.2.1' -WaitMilliseconds 0
+        [object]::ReferenceEquals($script:GatewayNeighborPing, $first) | Should -BeFalse
+        try { [void]$script:GatewayNeighborPing.Task.Wait(2000) } catch [System.AggregateException] { $script:GatewayNeighborPing.Task.IsFaulted | Should -BeTrue }
+        $script:GatewayNeighborPing.Ping.Dispose()
     }
 }

@@ -204,6 +204,11 @@ $script:PortScanRunning = $false
 $script:FreeAddressScanRunning = $false
 $script:FreeAddressSuggestion = ""
 $script:FreeAddressScanDelayMs = 50
+# Script text every worker started by Start-CommandWork, Start-FirewallWork or the DNS apply preview runs first.
+# Tests put stand-in commands here, since a worker runspace never sees the app's own functions.
+$script:WorkerPrelude = ""
+$script:DnsApplyPreviewRunning = $false
+$script:GatewayNeighborPing = $null
 # With no range typed, the scan stops once this many addresses stay silent; each silent one costs about 3 seconds.
 $script:FreeAddressStopAfterSilent = 5
 $script:ReachabilityWizardRunning = $false
@@ -10662,7 +10667,8 @@ function Update-DnsHealthOutput {
     Write-OperationLog -Action $Header -Result "Updated" -Detail (($Lines | Select-Object -First 6) -join " | ")
 }
 
-function Invoke-DnsApplyHealthPreview {
+function Get-DnsApplyPreviewPlan {
+    # The quick part of the DNS apply preview. The resolver latency check runs in a worker.
     param(
         $Adapter,
         [pscustomobject]$Target
@@ -10675,8 +10681,7 @@ function Invoke-DnsApplyHealthPreview {
     if ($Target.UseAutomatic) {
         $lines += "Target DNS: Automatic from DHCP"
         $lines += "Resolver latency (UDP/53): no static resolver target."
-        Update-DnsHealthOutput -Lines $lines -Header "DNS apply preview"
-        return $lines
+        return [pscustomobject]@{ Lines = $lines; Servers = @() }
     }
 
     $targetServers = @($Target.Servers | Where-Object { -not [string]::IsNullOrWhiteSpace($_) } | Select-Object -Unique)
@@ -10689,15 +10694,18 @@ function Invoke-DnsApplyHealthPreview {
     $leak = Get-DnsConfigLeakResult -AdapterServers $adapterDns -TargetServers $targetServers
     $leakState = if ($null -eq $leak.Success) { "INFO" } elseif ($leak.Success) { "OK" } else { "WARN" }
     $lines += "Config leak guard: $leakState - $($leak.Message)"
+    return [pscustomobject]@{ Lines = $lines; Servers = $targetServers }
+}
 
-    $latencyRows = Get-DnsResolverLatencyRows -Servers $targetServers -TimeoutMs 900
-    $lines += Format-DnsLatencyRows -Rows $latencyRows
+function Add-DnsApplyLatencyLines {
+    param([string[]]$Lines, $LatencyRows)
 
-    $reachable = @($latencyRows | Where-Object { $_.Success }).Count
-    $lines += "UDP fallback state: $reachable of $($latencyRows.Count) target resolver(s) answered UDP/53."
-
-    Update-DnsHealthOutput -Lines $lines -Header "DNS apply preview"
-    return $lines
+    $rows = @($LatencyRows | Where-Object { $null -ne $_ })
+    $result = @($Lines)
+    $result += Format-DnsLatencyRows -Rows $rows
+    $reachable = @($rows | Where-Object { $_.Success }).Count
+    $result += "UDP fallback state: $reachable of $($rows.Count) target resolver(s) answered UDP/53."
+    return $result
 }
 
 function Get-SelectedDnsPresetData {
@@ -14902,6 +14910,35 @@ function Get-NetworkListConnections {
     }
 }
 
+function Request-GatewayNeighbor {
+    # Sending a ping makes Windows resolve the gateway's MAC. Only the first 80 ms are waited
+    # for, which covers ARP on a working network; the ping finishes on its own after that.
+    param([string]$GatewayIp, [int]$WaitMilliseconds = 80)
+
+    $pending = $script:GatewayNeighborPing
+    if ($null -ne $pending) {
+        if (-not $pending.Task.IsCompleted) { return }
+        $pending.Ping.Dispose()
+        $script:GatewayNeighborPing = $null
+    }
+
+    $ping = New-Object System.Net.NetworkInformation.Ping
+    try {
+        $task = $ping.SendPingAsync($GatewayIp, 1000)
+    } catch {
+        $ping.Dispose()
+        Write-OperationLog -Action "Gateway lookup" -Result "Info" -Detail "Ping to $GatewayIp didn't start: $($_.Exception.Message)"
+        return
+    }
+    $script:GatewayNeighborPing = [pscustomobject]@{ Ping = $ping; Task = $task }
+    try {
+        [void]$task.Wait($WaitMilliseconds)
+    } catch {
+        # A ping that fails (no route, gateway gone) still leaves Windows' neighbor table as it is.
+        Write-OperationLog -Action "Gateway lookup" -Result "Info" -Detail "Ping to $GatewayIp failed: $($_.Exception.InnerException.Message)"
+    }
+}
+
 function Get-CurrentNetworkSignature {
     $upAdapters = @(Get-CachedNetAdapterList | Where-Object { $_.Status -eq "Up" -and (Test-NetForgeAdapter -Adapter $_) })
     if ($upAdapters.Count -eq 0) { return $null }
@@ -14915,11 +14952,7 @@ function Get-CurrentNetworkSignature {
     if (Test-ValidIP -IP $gatewayIp) {
         $neighbor = Get-NetNeighbor -InterfaceIndex $activeAdapter.ifIndex -IPAddress $gatewayIp -ErrorAction SilentlyContinue | Select-Object -First 1
         if (-not $neighbor -or [string]::IsNullOrWhiteSpace($neighbor.LinkLayerAddress)) {
-            try {
-                $arpPing = New-Object System.Net.NetworkInformation.Ping
-                [void]$arpPing.Send($gatewayIp, 500)
-                $arpPing.Dispose()
-            } catch { }
+            Request-GatewayNeighbor -GatewayIp $gatewayIp
             $neighbor = Get-NetNeighbor -InterfaceIndex $activeAdapter.ifIndex -IPAddress $gatewayIp -ErrorAction SilentlyContinue | Select-Object -First 1
         }
         if ($neighbor -and $neighbor.LinkLayerAddress) {
@@ -15584,31 +15617,62 @@ function Apply-DNSConfiguration {
         Update-Status $target.Message -Type Error
         return
     }
+    if ($script:DnsApplyPreviewRunning) { return }
 
-    $previewLines = @()
     try {
-        $previewLines = @(Invoke-DnsApplyHealthPreview -Adapter $adapter -Target $target)
+        $plan = Get-DnsApplyPreviewPlan -Adapter $adapter -Target $target
     } catch {
-        $previewLines = @("DNS apply preview failed: $($_.Exception.Message)")
-        Update-DnsHealthOutput -Lines $previewLines -Header "DNS apply preview"
+        $plan = [pscustomobject]@{ Lines = @("DNS apply preview failed: $($_.Exception.Message)"); Servers = @() }
+    }
+    if (@($plan.Servers).Count -eq 0) {
+        Confirm-DnsApply -Adapter $adapter -Target $target -PreviewLines @($plan.Lines)
+        return
     }
 
-    $previewText = ($previewLines | Select-Object -First 10) -join "`n"
-    if ($previewLines.Count -gt 10) {
+    # Each resolver that doesn't answer costs up to 900 ms, so the check runs in a worker.
+    $script:DnsApplyPreviewRunning = $true
+    $script:btnApplyDns.IsEnabled = $false
+    Update-Status "Checking the DNS servers before applying..."
+    $workerScript = $script:WorkerPrelude + "`n" + (Get-WorkerFunctionScript -Name @('Test-ValidIP', 'New-DnsQueryMessage', 'Invoke-DnsUdpProbe', 'Get-DnsResolverLatencyRows'))
+    $ps = [PowerShell]::Create()
+    [void]$ps.AddScript($workerScript)
+    [void]$ps.AddStatement().AddCommand('Get-DnsResolverLatencyRows').AddParameter('Servers', [string[]]@($plan.Servers)).AddParameter('TimeoutMs', 900)
+    Start-BackgroundWork -PowerShell $ps -OnCompleted 'Complete-DnsApplyPreview' -TimeoutSeconds 30 -State @{ Adapter = $adapter; Target = $target; Lines = @($plan.Lines) }
+}
+
+function Complete-DnsApplyPreview {
+    param($Result, [string]$ErrorMessage, [hashtable]$State)
+
+    $script:DnsApplyPreviewRunning = $false
+    $script:btnApplyDns.IsEnabled = $true
+    $lines = if ($ErrorMessage) {
+        @($State.Lines) + @("DNS apply preview failed: $ErrorMessage")
+    } else {
+        Add-DnsApplyLatencyLines -Lines $State.Lines -LatencyRows @($Result)
+    }
+    Confirm-DnsApply -Adapter $State.Adapter -Target $State.Target -PreviewLines @($lines)
+}
+
+function Confirm-DnsApply {
+    param($Adapter, [pscustomobject]$Target, [string[]]$PreviewLines)
+
+    Update-DnsHealthOutput -Lines $PreviewLines -Header "DNS apply preview"
+    $previewText = ($PreviewLines | Select-Object -First 10) -join "`n"
+    if ($PreviewLines.Count -gt 10) {
         $previewText += "`n..."
     }
 
-    $result = Show-MessageBox -Message "Apply DNS configuration to '$($adapter.Name)'?`n`n$previewText" -Title "Confirm" -Buttons YesNo -Icon Question
+    $result = Show-MessageBox -Message "Apply DNS configuration to '$($Adapter.Name)'?`n`n$previewText" -Title "Confirm" -Buttons YesNo -Icon Question
     if ($result -ne [System.Windows.MessageBoxResult]::Yes) { return }
 
     Update-Status "Applying DNS configuration..."
 
-    $success = Invoke-NetworkMutation -Adapter $adapter -ActionName "Apply DNS configuration" -OfferTimedRevert -ScriptBlock {
-        Invoke-AdapterDNSTarget -Adapter $adapter -Target $target
+    $success = Invoke-NetworkMutation -Adapter $Adapter -ActionName "Apply DNS configuration" -OfferTimedRevert -ScriptBlock {
+        Invoke-AdapterDNSTarget -Adapter $Adapter -Target $Target
     }
 
     if ($success) {
-        Update-Status "$($target.StatusMessage) to $($adapter.Name)" -Type Success
+        Update-Status "$($Target.StatusMessage) to $($Adapter.Name)" -Type Success
         Update-AdapterDetails
     }
 }
@@ -16805,14 +16869,89 @@ function Set-DiagResult {
     $script:txtDiagOutput.Text = "$Text$script:DiagOutputFooter"
 }
 
+function Get-WorkerFunctionScript {
+    # A worker runspace starts without NetForge's functions; this copies the named ones in.
+    param([string[]]$Name)
+
+    $definitions = foreach ($functionName in $Name) {
+        $body = (Get-Command -Name $functionName -CommandType Function -ErrorAction Stop).ScriptBlock.ToString()
+        "function $functionName {`n$body`n}"
+    }
+    return ($definitions -join "`n`n")
+}
+
+function Start-CommandWork {
+    # Runs a slow command in a worker so the window keeps responding, then reports through
+    # Complete-CommandWork with the command's output and exit code.
+    param(
+        [Parameter(Mandatory = $true)][scriptblock]$Command,
+        [object[]]$ArgumentList = @(),
+        [Parameter(Mandatory = $true)][hashtable]$State,
+        [int]$TimeoutSeconds = 120
+    )
+
+    foreach ($button in @($State.Buttons)) { if ($null -ne $button) { $button.IsEnabled = $false } }
+    if ($State.RunningText) {
+        Set-DiagOutput $State.RunningText
+        $State.Run = $script:DiagOutputRun
+    }
+
+    $ps = [PowerShell]::Create()
+    if (-not [string]::IsNullOrWhiteSpace($script:WorkerPrelude)) {
+        [void]$ps.AddScript($script:WorkerPrelude)
+        [void]$ps.AddStatement()
+    }
+    [void]$ps.AddScript({
+        param([string]$CommandText, [object[]]$Arguments)
+        $global:LASTEXITCODE = 0
+        $output = & ([scriptblock]::Create($CommandText)) @Arguments 2>&1 | Out-String
+        [pscustomobject]@{ Output = $output; ExitCode = [int]$LASTEXITCODE }
+    })
+    [void]$ps.AddArgument($Command.ToString())
+    [void]$ps.AddArgument([object[]]$ArgumentList)
+    Start-BackgroundWork -PowerShell $ps -OnCompleted 'Complete-CommandWork' -TimeoutSeconds $TimeoutSeconds -State $State
+}
+
+function Complete-CommandWork {
+    param($Result, [string]$ErrorMessage, [hashtable]$State)
+
+    foreach ($button in @($State.Buttons)) { if ($null -ne $button) { $button.IsEnabled = $true } }
+
+    $run = @($Result | Where-Object { $null -ne $_ -and $_.PSObject.Properties['ExitCode'] }) | Select-Object -Last 1
+    $output = if ($run) { ([string]$run.Output).TrimEnd() } else { "" }
+    $failure = $ErrorMessage
+    if (-not $failure -and $State.CheckExitCode -and $run -and $run.ExitCode -ne 0) {
+        # ipconfig and netsh say what went wrong on their last line and exit non-zero.
+        $lastLine = @($output -split "`r?`n" | Where-Object { $_.Trim() }) | Select-Object -Last 1
+        $failure = if ($lastLine) { $lastLine.Trim() } else { "exit code $($run.ExitCode)" }
+    }
+
+    if ($null -ne $State.Run -and $State.Run -eq $script:DiagOutputRun) {
+        $shown = if ($output) { $output } elseif ($failure) { $failure } else { "" }
+        if ($shown) { Set-DiagResult $shown }
+    }
+
+    if ($failure) {
+        Update-Status ($State.ErrorFormat -f $failure) -Type Error
+        return
+    }
+
+    Update-Status $State.SuccessMessage -Type $(if ($State.SuccessType) { $State.SuccessType } else { "Info" })
+    switch ([string]$State.Refresh) {
+        "Adapter" { Update-AdapterDisplay }
+        "AdapterList" { Refresh-AdapterList }
+    }
+}
+
 function Invoke-FlushDns {
     Update-Status "Flushing DNS cache..."
-    try {
-        $output = ipconfig /flushdns 2>&1
-        Set-DiagOutput ($output | Out-String)
-        Update-Status "DNS cache flushed successfully" -Type Success
-    } catch {
-        Update-Status "Error flushing DNS: $($_.Exception.Message)" -Type Error
+    Start-CommandWork -Command { ipconfig /flushdns } -State @{
+        Buttons = @($script:btnFlushDns)
+        RunningText = "Flushing DNS cache...`n"
+        CheckExitCode = $true
+        SuccessMessage = "DNS cache flushed successfully"
+        SuccessType = "Success"
+        ErrorFormat = "Error flushing DNS: {0}"
     }
 }
 
@@ -16824,13 +16963,14 @@ function Invoke-ReleaseIP {
     }
 
     Update-Status "Releasing IP address..."
-    try {
-        $output = & ipconfig /release "$($adapter.Name)" 2>&1
-        Set-DiagOutput ($output | Out-String)
-        Update-Status "IP released on $($adapter.Name)" -Type Success
-        Update-AdapterDisplay
-    } catch {
-        Update-Status "Error releasing IP: $($_.Exception.Message)" -Type Error
+    Start-CommandWork -Command { param($adapterName) ipconfig /release $adapterName } -ArgumentList @([string]$adapter.Name) -State @{
+        Buttons = @($script:btnReleaseIP, $script:btnRenewIP)
+        RunningText = "Releasing IP address...`n"
+        CheckExitCode = $true
+        SuccessMessage = "IP released on $($adapter.Name)"
+        SuccessType = "Success"
+        ErrorFormat = "Error releasing IP: {0}"
+        Refresh = "Adapter"
     }
 }
 
@@ -16842,13 +16982,15 @@ function Invoke-RenewIP {
     }
 
     Update-Status "Renewing IP address..."
-    try {
-        $output = & ipconfig /renew "$($adapter.Name)" 2>&1
-        Set-DiagOutput ($output | Out-String)
-        Update-Status "IP renewed on $($adapter.Name)" -Type Success
-        Update-AdapterDisplay
-    } catch {
-        Update-Status "Error renewing IP: $($_.Exception.Message)" -Type Error
+    # Windows waits about a minute for a DHCP server that doesn't answer.
+    Start-CommandWork -Command { param($adapterName) ipconfig /renew $adapterName } -ArgumentList @([string]$adapter.Name) -TimeoutSeconds 180 -State @{
+        Buttons = @($script:btnReleaseIP, $script:btnRenewIP)
+        RunningText = "Renewing IP address...`n"
+        CheckExitCode = $true
+        SuccessMessage = "IP renewed on $($adapter.Name)"
+        SuccessType = "Success"
+        ErrorFormat = "Error renewing IP: {0}"
+        Refresh = "Adapter"
     }
 }
 
@@ -16857,12 +16999,13 @@ function Invoke-ResetWinsock {
     if ($result -ne [System.Windows.MessageBoxResult]::Yes) { return }
 
     Update-Status "Resetting Winsock..."
-    try {
-        $output = netsh winsock reset 2>&1
-        Set-DiagOutput ($output | Out-String)
-        Update-Status "Winsock reset complete - restart may be required" -Type Warning
-    } catch {
-        Update-Status "Error resetting Winsock: $($_.Exception.Message)" -Type Error
+    Start-CommandWork -Command { netsh winsock reset } -State @{
+        Buttons = Get-ResetButtons
+        RunningText = "Resetting Winsock...`n"
+        CheckExitCode = $true
+        SuccessMessage = "Winsock reset complete - restart may be required"
+        SuccessType = "Warning"
+        ErrorFormat = "Error resetting Winsock: {0}"
     }
 }
 
@@ -16871,13 +17014,19 @@ function Invoke-ResetTCP {
     if ($result -ne [System.Windows.MessageBoxResult]::Yes) { return }
 
     Update-Status "Resetting TCP/IP stack..."
-    try {
-        $output = netsh int ip reset 2>&1
-        Set-DiagOutput ($output | Out-String)
-        Update-Status "TCP/IP stack reset complete - restart may be required" -Type Warning
-    } catch {
-        Update-Status "Error resetting TCP/IP: $($_.Exception.Message)" -Type Error
+    Start-CommandWork -Command { netsh int ip reset } -State @{
+        Buttons = Get-ResetButtons
+        RunningText = "Resetting TCP/IP stack...`n"
+        CheckExitCode = $true
+        SuccessMessage = "TCP/IP stack reset complete - restart may be required"
+        SuccessType = "Warning"
+        ErrorFormat = "Error resetting TCP/IP: {0}"
     }
+}
+
+function Get-ResetButtons {
+    # One reset at a time: these buttons stay off while any of them runs.
+    return @($script:btnResetWinsock, $script:btnResetTCP, $script:btnNetworkReset, $script:btnRestoreFirewallBackup)
 }
 
 function Get-FirewallBackupFolder {
@@ -16885,9 +17034,10 @@ function Get-FirewallBackupFolder {
 }
 
 function Backup-FirewallPolicy {
-    $folder = Get-FirewallBackupFolder
-    $null = New-Item -Path $folder -ItemType Directory -Force -ErrorAction Stop
-    $path = Join-Path $folder "firewall-$(Get-Date -Format 'yyyyMMdd-HHmmss-fff').wfw"
+    param([string]$Folder = (Get-FirewallBackupFolder))
+
+    $null = New-Item -Path $Folder -ItemType Directory -Force -ErrorAction Stop
+    $path = Join-Path $Folder "firewall-$(Get-Date -Format 'yyyyMMdd-HHmmss-fff').wfw"
 
     $output = netsh advfirewall export $path 2>&1 | Out-String
     $exitCode = $LASTEXITCODE
@@ -16898,22 +17048,61 @@ function Backup-FirewallPolicy {
     return $path
 }
 
+function Start-FirewallWork {
+    # Runs a firewall step function in a worker; the export and import can take a few seconds.
+    param(
+        [string]$StepFunction,
+        [hashtable]$Parameters,
+        [string]$OnCompleted,
+        [string]$RunningText
+    )
+
+    foreach ($button in Get-ResetButtons) { if ($null -ne $button) { $button.IsEnabled = $false } }
+    Set-DiagOutput $RunningText
+
+    $workerScript = $script:WorkerPrelude + "`n" + (Get-WorkerFunctionScript -Name @('Backup-FirewallPolicy', $StepFunction))
+    $ps = [PowerShell]::Create()
+    [void]$ps.AddScript($workerScript)
+    [void]$ps.AddStatement().AddCommand($StepFunction)
+    foreach ($key in $Parameters.Keys) { [void]$ps.AddParameter($key, $Parameters[$key]) }
+    Start-BackgroundWork -PowerShell $ps -OnCompleted $OnCompleted -TimeoutSeconds 300 -State @{ Run = $script:DiagOutputRun }
+}
+
+function Invoke-FirewallRestoreSteps {
+    # Runs in a worker. The rules in place now are saved before the chosen file replaces them.
+    param([string]$Path, [string]$BackupFolder)
+
+    $currentRules = Backup-FirewallPolicy -Folder $BackupFolder
+    $output = netsh advfirewall import $Path 2>&1 | Out-String
+    if ($LASTEXITCODE -ne 0) { throw "Windows couldn't read $Path. $($output.Trim())" }
+    return [pscustomobject]@{ Path = $Path; CurrentRules = $currentRules }
+}
+
+function Complete-FirewallRestore {
+    param($Result, [string]$ErrorMessage, [hashtable]$State)
+
+    foreach ($button in Get-ResetButtons) { if ($null -ne $button) { $button.IsEnabled = $true } }
+    $restore = @($Result | Where-Object { $null -ne $_ -and $_.PSObject.Properties['CurrentRules'] }) | Select-Object -Last 1
+    if ($ErrorMessage -or -not $restore) {
+        $reason = if ($ErrorMessage) { $ErrorMessage } else { "No result came back." }
+        if ($null -ne $State.Run -and $State.Run -eq $script:DiagOutputRun) { Set-DiagResult "Firewall rules not restored. $reason" }
+        Write-OperationLog -Action "Restore firewall backup" -Result "Failure" -Detail $reason
+        Update-Status "Firewall rules not restored. $reason" -Type Error
+        return
+    }
+
+    if ($null -ne $State.Run -and $State.Run -eq $script:DiagOutputRun) {
+        Set-DiagResult "Firewall rules restored from $($restore.Path)`r`nThe rules they replaced are in $($restore.CurrentRules)"
+    }
+    Write-OperationLog -Action "Restore firewall backup" -Result "Success" -Detail $restore.Path
+    Update-Status "Firewall rules restored from $($restore.Path)" -Type Success
+}
+
 function Restore-FirewallBackup {
     param([string]$Path)
 
     Update-Status "Restoring firewall rules..."
-    try {
-        $currentRules = Backup-FirewallPolicy
-        $output = netsh advfirewall import $Path 2>&1 | Out-String
-        if ($LASTEXITCODE -ne 0) { throw "Windows couldn't read $Path. $($output.Trim())" }
-
-        Set-DiagOutput "Firewall rules restored from $Path`r`nThe rules they replaced are in $currentRules"
-        Write-OperationLog -Action "Restore firewall backup" -Result "Success" -Detail $Path
-        Update-Status "Firewall rules restored from $Path" -Type Success
-    } catch {
-        Write-OperationLog -Action "Restore firewall backup" -Result "Failure" -Detail $_.Exception.Message
-        Update-Status "Firewall rules not restored. $($_.Exception.Message)" -Type Error
-    }
+    Start-FirewallWork -StepFunction 'Invoke-FirewallRestoreSteps' -Parameters @{ Path = $Path; BackupFolder = (Get-FirewallBackupFolder) } -OnCompleted 'Complete-FirewallRestore' -RunningText "Restoring firewall rules...`n"
 }
 
 function Select-FirewallBackup {
@@ -16927,35 +17116,53 @@ function Select-FirewallBackup {
     }
 }
 
+function Invoke-NetworkResetSteps {
+    # Runs in a worker. The firewall rules are saved first, and nothing is reset if that fails.
+    param([string]$BackupFolder)
+
+    try {
+        $firewallBackup = Backup-FirewallPolicy -Folder $BackupFolder
+    } catch {
+        return [pscustomobject]@{ Completed = $false; Message = $_.Exception.Message; Output = ""; Backup = "" }
+    }
+
+    $output = @()
+    $output += "=== Winsock Reset ==="
+    $output += netsh winsock reset 2>&1
+    $output += "`n=== TCP/IP Reset ==="
+    $output += netsh int ip reset 2>&1
+    $output += "`n=== Firewall Reset ==="
+    $output += netsh advfirewall reset 2>&1
+    $output += "The firewall rules from before the reset are in $firewallBackup"
+    return [pscustomobject]@{ Completed = $true; Message = ""; Output = ($output | Out-String); Backup = $firewallBackup }
+}
+
 function Invoke-NetworkReset {
     $result = Show-MessageBox -Message "This will perform a full network reset including:`n- Winsock reset`n- TCP/IP reset`n- Firewall reset (your current rules are saved first)`n`nA restart WILL be required.`n`nContinue?" -Title "Full Network Reset" -Buttons YesNo -Icon Warning
     if ($result -ne [System.Windows.MessageBoxResult]::Yes) { return }
 
     Update-Status "Performing full network reset..."
-    try {
-        $firewallBackup = Backup-FirewallPolicy
-    } catch {
-        Update-Status "Full network reset stopped before changing anything. $($_.Exception.Message)" -Type Error
+    Start-FirewallWork -StepFunction 'Invoke-NetworkResetSteps' -Parameters @{ BackupFolder = (Get-FirewallBackupFolder) } -OnCompleted 'Complete-NetworkReset' -RunningText "Performing full network reset...`n"
+}
+
+function Complete-NetworkReset {
+    param($Result, [string]$ErrorMessage, [hashtable]$State)
+
+    foreach ($button in Get-ResetButtons) { if ($null -ne $button) { $button.IsEnabled = $true } }
+    $reset = @($Result | Where-Object { $null -ne $_ -and $_.PSObject.Properties['Completed'] }) | Select-Object -Last 1
+    if ($ErrorMessage -or -not $reset) {
+        $reason = if ($ErrorMessage) { $ErrorMessage } else { "No result came back." }
+        Update-Status "Error during network reset: $reason" -Type Error
+        return
+    }
+    if (-not $reset.Completed) {
+        Update-Status "Full network reset stopped before changing anything. $($reset.Message)" -Type Error
         return
     }
 
-    try {
-        $output = @()
-        $output += "=== Winsock Reset ==="
-        $output += netsh winsock reset 2>&1
-        $output += "`n=== TCP/IP Reset ==="
-        $output += netsh int ip reset 2>&1
-        $output += "`n=== Firewall Reset ==="
-        $output += netsh advfirewall reset 2>&1
-        $output += "The firewall rules from before the reset are in $firewallBackup"
-
-        Set-DiagOutput ($output | Out-String)
-        Update-Status "Full network reset complete - RESTART REQUIRED. Old firewall rules: $firewallBackup" -Type Warning
-
-        Show-MessageBox -Message "Network reset complete.`n`nPlease restart your computer for changes to take effect." -Title "Restart Required" -Icon Information
-    } catch {
-        Update-Status "Error during network reset: $($_.Exception.Message)" -Type Error
-    }
+    if ($null -ne $State.Run -and $State.Run -eq $script:DiagOutputRun) { Set-DiagResult $reset.Output }
+    Update-Status "Full network reset complete - RESTART REQUIRED. Old firewall rules: $($reset.Backup)" -Type Warning
+    Show-MessageBox -Message "Network reset complete.`n`nPlease restart your computer for changes to take effect." -Title "Restart Required" -Icon Information
 }
 
 function Complete-Ping {
@@ -18687,12 +18894,11 @@ function Invoke-Nslookup {
     }
 
     Update-Status "Running NSLookup for $target..."
-    try {
-        $output = nslookup $target 2>&1
-        Set-DiagOutput ($output | Out-String)
-        Update-Status "NSLookup complete"
-    } catch {
-        Update-Status "Error: $($_.Exception.Message)" -Type Error
+    Start-CommandWork -Command { param($lookupTarget) nslookup $lookupTarget } -ArgumentList @($target) -TimeoutSeconds 60 -State @{
+        Buttons = @($script:btnNslookup)
+        RunningText = "Running NSLookup for $target...`n"
+        SuccessMessage = "NSLookup complete"
+        ErrorFormat = "Error: {0}"
     }
 }
 
@@ -18825,13 +19031,13 @@ function Enable-SelectedAdapter {
     }
 
     Update-Status "Enabling $($adapter.Name)..."
-    try {
-        Enable-NetAdapter -Name $adapter.Name -Confirm:$false -ErrorAction Stop
-        Update-Status "$($adapter.Name) enabled successfully" -Type Success
-        Start-Sleep -Milliseconds 1000
-        Refresh-AdapterList
-    } catch {
-        Update-Status "Error enabling adapter: $($_.Exception.Message)" -Type Error
+    # The pause gives the adapter a moment to come up before the list is read again.
+    Start-CommandWork -Command { param($adapterName) Enable-NetAdapter -Name $adapterName -Confirm:$false -ErrorAction Stop; Start-Sleep -Milliseconds 1000 } -ArgumentList @([string]$adapter.Name) -State @{
+        Buttons = @($script:btnEnableAdapter, $script:btnDisableAdapter)
+        SuccessMessage = "$($adapter.Name) enabled successfully"
+        SuccessType = "Success"
+        ErrorFormat = "Error enabling adapter: {0}"
+        Refresh = "AdapterList"
     }
 }
 
@@ -18846,13 +19052,12 @@ function Disable-SelectedAdapter {
     if ($result -ne [System.Windows.MessageBoxResult]::Yes) { return }
 
     Update-Status "Disabling $($adapter.Name)..."
-    try {
-        Disable-NetAdapter -Name $adapter.Name -Confirm:$false -ErrorAction Stop
-        Update-Status "$($adapter.Name) disabled" -Type Success
-        Start-Sleep -Milliseconds 500
-        Refresh-AdapterList
-    } catch {
-        Update-Status "Error disabling adapter: $($_.Exception.Message)" -Type Error
+    Start-CommandWork -Command { param($adapterName) Disable-NetAdapter -Name $adapterName -Confirm:$false -ErrorAction Stop; Start-Sleep -Milliseconds 500 } -ArgumentList @([string]$adapter.Name) -State @{
+        Buttons = @($script:btnEnableAdapter, $script:btnDisableAdapter)
+        SuccessMessage = "$($adapter.Name) disabled"
+        SuccessType = "Success"
+        ErrorFormat = "Error disabling adapter: {0}"
+        Refresh = "AdapterList"
     }
 }
 

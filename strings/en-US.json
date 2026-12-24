@@ -701,6 +701,7 @@
     "text.nothingToImportSeeTheDiagnostics": "Nothing to import: {0}. See the diagnostics output.",
     "text.importFailed": "Import failed: {0}",
     "text.profileStorageHealthRefreshed": "Profile storage health refreshed",
-    "text.capabilityMatrixScanned": "Capability matrix scanned"
+    "text.capabilityMatrixScanned": "Capability matrix scanned",
+    "text.checkingTheDnsServersBeforeApplying": "Checking the DNS servers before applying..."
   }
 }

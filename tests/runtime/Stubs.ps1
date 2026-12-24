@@ -29,6 +29,12 @@ foreach ($blockedCommand in @(
     Set-Item -Path "function:script:$blockedCommand" -Value ([scriptblock]::Create("throw 'Blocked in tests: $blockedCommand'"))
 }
 
+# Workers never see the stand-ins above, so the app runs this text first in each one it starts for
+# a command, a firewall step or the DNS apply preview.
+$script:WorkerPrelude = (@('ipconfig', 'netsh', 'Enable-NetAdapter', 'Disable-NetAdapter', 'Restart-NetAdapter') | ForEach-Object {
+    "function $_ { throw 'Blocked in tests: $_' }"
+}) -join "`n"
+
 function Wait-AppCondition {
     param([scriptblock]$Condition, [int]$TimeoutSeconds = 30)
 
