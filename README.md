@@ -36,9 +36,9 @@
 
 ### Connection Status Bar
 - Real-time connected/disconnected indicator with colored dot
-- Local IP, optional public IP lookup, gateway display
+- Local IP and gateway display. The public IP lookup only runs when you click Show public IP
 - Connection type detection (Ethernet/WiFi/VPN/Bluetooth PAN/Cellular)
-- WiFi details: SSID, signal strength %, channel, band, auth type, link speed
+- WiFi details: SSID, signal strength %, channel, band, auth type, link speed. They come from the Windows WLAN API, so they work in any display language and label 6 GHz and Wi-Fi 7 networks correctly
 - Auto-refresh every 30 seconds
 
 ### Network Adapter Control
@@ -47,7 +47,7 @@
 - Advanced switch for Hyper-V, VMware, VirtualBox, VPN, TAP, and other virtual adapters
 - MAC address override with random generation and revert to hardware default
 - Interface metric editor for adapter priority control across IPv4 and IPv6, including IPv4-first / IPv6-first presets
-- Last-state rollback snapshot before IP, DNS, or profile changes with a manual restore action
+- Rollback snapshot before IP, DNS, or profile changes with a manual restore action. The last 10 per adapter stay on disk, and Revert in 60 seconds undoes a change you don't keep, even after the window closes
 - Enable/disable adapters with one click
 - Display detailed adapter information (MAC, speed, driver, media state)
 - Auto-refresh capability
@@ -58,6 +58,7 @@
 - Connect to saved Windows WLAN profiles without opening Settings
 - Create WLAN profiles for open or secured personal networks from the app
 - Disconnect the active WiFi interface from the same tab
+- When Windows location access blocks scanning, the tab says so and has a button that opens the location settings
 
 ### IP Configuration
 - **DHCP Mode**: Obtain IP address automatically
@@ -67,22 +68,24 @@
   - Default Gateway
   - CIDR Prefix Length
 - Optional static IPv6 address, prefix length, and gateway configuration
+- Extra IPv4 addresses on the same adapter, and a fixed address beside a DHCP lease
+- Find Free Address asks each address in a range over ARP, one at a time, and suggests one nobody answered for
 - One-click switching between DHCP and static configurations
 
 ### DNS Management
 - **More than 30 DNS presets** organized by category:
-  - **Public**: Google, Cloudflare, OpenDNS, Quad9, Verisign, and more
-  - **Security**: Quad9, Comodo, Neustar Threat Protection, CleanBrowsing Security
+  - **Public**: Google, Cloudflare, OpenDNS, Quad9, UltraDNS Public, and more
+  - **Security**: Quad9, Comodo, UltraDNS Threat Protection, CleanBrowsing Security
   - **Privacy**: DNS.Watch, NextDNS, Control D, UncensoredDNS, LibreDNS
   - **Family**: Cloudflare Family, OpenDNS FamilyShield, CleanBrowsing Family, AdGuard Family
   - **Ad-Blocking**: AdGuard DNS
 - UncensoredDNS and LibreDNS only offer encrypted DNS, so register DoH for them on the DNS tab before you apply them
-- A warning when a saved profile uses the address of a DNS service that closed or changed hands
+- A warning when a saved profile uses the address of a DNS service that closed or changed hands, and a note where a service has shut down in a country
 - Custom DNS server configuration
 - IPv6 DNS support for compatible presets
-- Windows DoH and DoT encryption registration through `netsh dns add encryption`
+- Windows DoH and DoT encryption registration through `netsh dns add encryption`, with each server shown as Not registered, Registered, In use or Blocked by policy
 - DNS providers load from a validated `dns-providers.json` catalog with a SHA256 sidecar and embedded defaults fallback
-- Preset DoH templates and DoT hosts for Google, Cloudflare, Quad9, and AdGuard
+- Preset DoH templates and DoT hosts for Google, Cloudflare, Quad9, Quad9 Unsecured, Control D, CleanBrowsing and AdGuard
 - Custom DoH template and DoT host entry for account-specific providers
 - DNS health output with configured adapter DNS, config leak guard, DoH/DoT probes, UDP fallback state, DoQ proxy listener state, and resolver latency preview
 - DoQ local proxy controls for compatible `dnsproxy.exe` binaries. NetForge shows a new file's signer and hash before it runs it, and warns about versions with known security problems
@@ -94,7 +97,7 @@
 - Store IP settings, DNS configuration, environment actions, and metadata
 - Schema-versioned profiles with validation, duplicate protection, atomic writes, and import summaries
 - Configurable profile storage with custom folder/OneDrive migration, conflict detection, backup manifests, health checks, and local-storage revert
-- Event-driven auto-apply profiles when the current SSID or gateway MAC matches saved rules, with timer fallback
+- Event-driven auto-apply profiles when the current SSID, gateway MAC or Windows network ID matches saved rules. A priority picks between profiles that both match, a profile won't apply twice within 30 seconds, and a timer covers missed events
 - Scheduled profile switching by day and time through the same rollback-protected apply path. NetForge has to be running, and it catches up on a run missed by up to 15 minutes
 - Preview profile differences against the selected adapter before applying
 - Optional profile actions for Windows Public/Private network category, system proxy, default printer, and mapped network drives, with confirmation before contacting remote SMB servers
@@ -217,6 +220,9 @@ Prefer the current `main` branch over a tagged release? Grab it from GitHub's [D
 
 # Apply a saved profile to a specific adapter name or interface index
 .\NetForge.ps1 -ApplyProfile Work -AdapterName "Wi-Fi"
+
+# Put back a saved network state from the snapshots folder
+.\NetForge.ps1 -RestoreSnapshot "$env:APPDATA\NetForge\snapshots\<file>.json"
 ```
 
 ### Local Checks
@@ -301,7 +307,7 @@ NetForge stores its configuration in:
 ```
 
 Set `UiLocale` in `settings.json` to a shipped locale such as `en-US` or `es-ES` to change the UI language on the next launch.
-Set `PublicIpLookupEnabled`, `ExternalSpeedTestEnabled`, `SpeedTestEndpoint`, and `DiscordWebhookEnabled` in `settings.json` or use the Diagnostics endpoint-policy panel to control external diagnostic calls and profile notifications. Discord webhook URLs are stored as current-user protected data after entry through the Diagnostics tab or legacy settings migration.
+Set `PublicIpLookupEnabled`, `DnsBenchmarkEnabled`, `ReleaseCheckEnabled`, `RdapLookupEnabled`, `ExternalSpeedTestEnabled`, `SpeedTestEndpoint`, and `DiscordWebhookEnabled` in `settings.json` or use the Diagnostics endpoint-policy panel to control external diagnostic calls and profile notifications. Discord webhook URLs are stored as current-user protected data after entry through the Diagnostics tab or legacy settings migration.
 
 ## Troubleshooting
 

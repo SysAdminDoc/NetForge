@@ -65,6 +65,16 @@ All notable changes to NetForge will be documented in this file.
 - Fixed: Checked boxes show a check mark. They used to look empty.
 - Accessibility: With Windows high contrast on, NetForge uses your system colors instead of its own theme.
 - Accessibility: Screen readers announce a name for the interface metric box.
+- NetForge no longer contacts any outside service when it starts. Click Show public IP to look up your address, and turn the public IP lookup, DNS benchmark, release check and RDAP lookup on or off one by one.
+- Added the published DoH, DoT and DoQ endpoints for Quad9 Unsecured, Control D, CleanBrowsing and AdGuard. Neustar and Verisign are now one UltraDNS Public entry, and NextDNS builds its addresses from your own configuration ID.
+- The DNS preset panel warns where a service has shut down in a country, like Quad9 in France or OpenDNS and Cloudflare in Belgium.
+- The DNS tab shows whether each server is Not registered, Registered, In use or Blocked by policy. Registering DoH or DoT now works the same in any Windows display language, and Register DoT turns on Windows' own DoT switch when it's off.
+- Wi-Fi details now come from Windows' WLAN API, so they show up in any display language, and 6 GHz and Wi-Fi 7 (802.11be) networks get the right labels.
+- When Windows location access is off, the Wi-Fi tab says so and has a button that opens the location settings. The auto-apply inspector shows SSID rules as unavailable instead of not matching.
+- Auto-apply profiles can match on the network ID Windows assigns, or require every filled field, like an SSID together with a gateway MAC. A priority decides between two profiles that both match, the inspector says which one won and why, and a profile won't apply twice within 30 seconds.
+- Network changes can undo themselves. Tick Revert in 60 seconds and NetForge puts the old settings back unless you click Keep changes, even if the window closes. The last 10 saved states per adapter stay on disk and can be picked in Network Tools after a restart or crash.
+- Profiles and the IP tab take extra IPv4 addresses, and a fixed address can sit beside a DHCP lease.
+- The IP tab can find a free address. It asks each address in a range who owns it over ARP, lists the ones that answered and suggests one that didn't. With no range typed it stops after five silent addresses, so it doesn't spend ten minutes walking the whole subnet.
 
 ## [v1.58.1] - 2026-09-28
 

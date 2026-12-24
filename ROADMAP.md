@@ -14,70 +14,7 @@ From the 2026-12-23 research pass. Findings, labels and sources are in RESEARCH.
 
 ### P1
 
-- [ ] P1 — Keep the rollback snapshot on disk and offer a timed revert
-  Why: The snapshot is lost if the app closes, and a change that cuts off a remote session can't undo itself.
-  Evidence: `$script:LastNetworkSnapshot` (170, 3700) lives only in memory. NetHop keeps 10 history entries (https://github.com/agateeno/net-hop).
-  Touches: `Register-LastNetworkSnapshot` (3700), `Invoke-RestoreLastNetworkState` (3884), `$script:RdpRestoreSnapshot` (12885), a new `snapshots` folder under the config path, and a one-time scheduled task that does the revert if the window is gone. Show the countdown in a bar inside the window, not a dialog.
-  Acceptance: After a forced close, reopening NetForge offers the last 10 snapshots per adapter. With "Revert in 60 seconds" on, a change the user doesn't keep is undone at 60 seconds, including after the window is closed.
-  Complexity: M
-
-- [ ] P1 — Match auto-apply rules on network identity, with an order and a cooldown
-  Why: An SSID alone is a weak key, two matching profiles have no defined order, and v1.53.0's Network List Manager match was never wired in.
-  Evidence: `Test-NetworkListManagerMatch` (11980) has no caller. `Test-ProfileAutoApplyMatch` (12064) uses SSID or gateway MAC only. `Get-CurrentNetworkSignature` (12008) takes the first adapter that is up. https://github.com/rana-gmbh/NetFluss, https://learn.microsoft.com/en-us/windows/win32/api/netlistmgr/nn-netlistmgr-inetwork
-  Touches: those functions, the profile schema (`MatchNetworkId`, `Priority`), the auto-apply inspector.
-  Acceptance: A rule can require a network ID, or an SSID together with a gateway MAC. With two matches the higher priority wins, and the inspector says why. The same rule doesn't apply twice within 30 seconds. Existing profiles load unchanged.
-  Complexity: M
-
-- [ ] P1 — Support several IPv4 addresses per profile, and a static address beside DHCP
-  Why: It's the most repeated request across this category, and technicians use it to reach several machine networks without switching.
-  Evidence: https://github.com/KurtisLiggett/Simple-IP-Config/issues/8 (15 comments), https://github.com/BornToBeRoot/NETworkManager/issues/2264, https://superuser.com/questions/679134/add-a-static-ip-alias-to-a-dhcp-interface-on-windows-8-and-above (45,950 views), https://old.reddit.com/r/PLC/comments/10q7a2e/; `dhcpstaticipcoexistence` is documented at https://learn.microsoft.com/en-us/windows-server/administration/windows-commands/netsh-interface
-  Touches: profile schema (an `AdditionalAddresses` list), IP tab, apply preview, `Invoke-AdapterIPTarget`, QR payload, import and export. Depends on the static apply item above.
-  Acceptance: A profile with one main and two extra addresses applies all three and restores the original set on rollback. DHCP plus one static address survives a reboot. Profiles saved by v1.58.1 load with an empty list. Extra addresses set no gateway unless the user asks for one.
-  Complexity: L
-
 ### P2
-
-- [ ] P2 — Read Wi-Fi details from the native WLAN API
-  Why: The parsers expect English `netsh` text, so Wi-Fi details are blank on other display languages, and 802.11ax and 802.11be bands are guessed.
-  Evidence: https://www.johnlose.de/2018/08/wifi-diagnose-mit-windows-10-bordmitteln-wlan-support-verbindung/, https://learn.microsoft.com/en-us/windows/win32/nativewifi/dot11-phy-type; `ConvertFrom-WlanInterfaceOutput` (5558)
-  Touches: `ConvertFrom-WlanInterfaceOutput`, `Invoke-WifiNetworkScan` (6011), `Update-ConnectionStatus` (5660), `Get-CurrentNetworkSignature`.
-  Acceptance: SSID, band, radio type, channel, signal and security match Windows Settings on an English and a German system, including a 6 GHz network where one is available.
-  Complexity: L
-
-- [ ] P2 — Say when Windows location services block Wi-Fi scanning
-  Why: With location off, Windows refuses the scan and NetForge shows no useful message.
-  Evidence: https://learn.microsoft.com/en-us/windows/win32/nativewifi/wi-fi-access-location-changes; https://www.netsetman.com/en/version (5.4.0 added a dialog for this).
-  Touches: `Invoke-WifiNetworkScan`, `Update-ConnectionStatus`, the auto-apply inspector for SSID rules.
-  Acceptance: With location services off, the Wi-Fi tab says so and offers a button that opens `ms-settings:privacy-location`. SSID rules show "SSID unavailable" instead of "no match".
-  Complexity: S
-
-- [ ] P2 — Show whether Windows is using encrypted DNS, not only that it's registered
-  Why: NetForge treats a matching English line of `netsh` output as success, so it can claim encryption that isn't on.
-  Evidence: `Register-DohEncryption` (8611), `Register-DotEncryption` (8669); https://techcommunity.microsoft.com/blog/networkingblog/dns-over-tls-available-to-windows-insiders/3565859 also requires `dot=yes`; https://github.com/helgeklein/Win-DNS-DoH-PoSh reports a `DohFlags` value. Needs live validation first.
-  Touches: both functions, a new state reader for `netsh dns show global`, `Get-DnsClientDohServerAddress` and the DNS client policy keys.
-  Acceptance: The DNS tab shows Registered, In use or Blocked by policy for each server. "In use" agrees with a packet capture on a test machine, with no port 53 traffic to that server. The success check doesn't depend on the display language.
-  Complexity: M
-
-- [ ] P2 — Give each online lookup its own switch and stop the public IP lookup at startup
-  Why: One setting controls the public IP lookup, DNS benchmark, release check and RDAP, and it's on by default, so every launch contacts an outside service.
-  Evidence: `PublicIpLookupEnabled` (135, 6455, 7426, 7643, 15343). NetFluss has a switch per lookup (https://github.com/rana-gmbh/NetFluss).
-  Touches: settings schema, `Update-PublicIP` (6454), the endpoint policy panel.
-  Acceptance: A first launch makes no outbound request until the user clicks Show public IP. Each lookup has its own saved switch, and an old settings file with the lookup off keeps all of them off.
-  Complexity: S
-
-- [ ] P2 — Fill in the DNS catalog's missing endpoints and merge duplicates
-  Why: Neustar UltraDNS and Verisign are the same two addresses, many providers lack DoH and DoT values they publish, and the NextDNS IPv6 addresses look like one person's profile.
-  Evidence: https://quad9.net/service/service-addresses-and-features/, https://docs.controld.com/docs/free-dns, https://cleanbrowsing.org/filters; `dns-providers.json` (NextDNS IPv6 ends in `c4:4c6f`, inferred to be a profile ID)
-  Touches: `dns-providers.json`, its `.sha256` file, the embedded table, and `tools/New-NetForgeReleasePackage.ps1` so the embedded table is generated from the JSON.
-  Acceptance: No two presets share an address. Quad9 Unsecured, Control D and the three CleanBrowsing entries have DoH and DoT values that pass the health check. NextDNS asks for the user's own profile ID. Editing the JSON alone updates the packaged script.
-  Complexity: M
-
-- [ ] P2 — Add a live mode to the DNS catalog check, and regional notes
-  Why: The current check works offline, which is how dead presets stayed in for months. Some providers also refuse whole countries now.
-  Evidence: `tools/Test-DnsCatalogFreshness.ps1`; https://quad9.net/news/blog/quad9-service-deactivation-in-france/; https://itdaily.com/blogs/network/cloudflare-opendns-belgium-dns/ (OpenDNS off in Belgium on 2026-12-17, Cloudflare to follow on 2027-01-09)
-  Touches: `tools/Test-DnsCatalogFreshness.ps1`, `dns-providers.json` (a `Note` field), the preset details panel.
-  Acceptance: `-Live` queries every address and endpoint and lists the ones that don't answer. Quad9 shows a note about France, and OpenDNS and Cloudflare about Belgium.
-  Complexity: M
 
 - [ ] P2 — Move blocking network calls off the UI thread
   Why: The window freezes during lease renewals, resets, lookups and DNS preview checks.
@@ -100,9 +37,3 @@ From the 2026-12-23 research pass. Findings, labels and sources are in RESEARCH.
 
 ### P3
 
-- [ ] P3 — Find a free address on the current subnet
-  Why: Technicians on undocumented machine networks have to guess an address and hope it's unused.
-  Evidence: https://old.reddit.com/r/PLC/comments/1tvneel/ (103 comments). The same thread reports that fast scans crash older controllers.
-  Touches: IP tab, a new ARP-only probe that sends no TCP or ICMP traffic.
-  Acceptance: For a chosen range, NetForge sends one ARP request at a time with at least 50 ms between them, lists the addresses that answered, and suggests one that didn't. The result says that a powered-off device can still own the address.
-  Complexity: M
