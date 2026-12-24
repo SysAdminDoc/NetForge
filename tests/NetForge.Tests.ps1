@@ -4451,3 +4451,47 @@ Describe 'Theme contrast' {
         }
     }
 }
+
+Describe 'Endpoint lookup switches' {
+    BeforeAll {
+        Import-NetForgeFunction -Name @('Resolve-EndpointLookupSwitches')
+    }
+
+    It 'keeps every lookup off for an old settings file that turned the public IP lookup off' {
+        $old = '{"SettingsSchemaVersion":1,"PublicIpLookupEnabled":false}' | ConvertFrom-Json
+        $switches = Resolve-EndpointLookupSwitches -Settings $old
+
+        @($switches.Values | Where-Object { $_ }).Count | Should -Be 0
+
+        $mixed = '{"PublicIpLookupEnabled":"false","ReleaseCheckEnabled":true,"RdapLookupEnabled":"off"}' | ConvertFrom-Json
+        $mixedSwitches = Resolve-EndpointLookupSwitches -Settings $mixed
+        $mixedSwitches.ReleaseCheckEnabled | Should -BeTrue
+        $mixedSwitches.RdapLookupEnabled | Should -BeFalse
+        $mixedSwitches.DnsBenchmarkEnabled | Should -BeFalse
+
+        $fresh = Resolve-EndpointLookupSwitches -Settings $null
+        @($fresh.Keys) | Should -Be @('PublicIpLookupEnabled', 'DnsBenchmarkEnabled', 'ReleaseCheckEnabled', 'RdapLookupEnabled')
+        @($fresh.Values | Where-Object { -not $_ }).Count | Should -Be 0
+    }
+
+    It 'gives the endpoint policy grid a row for every child and waits for a click before the public IP lookup' {
+        $source = Get-Content -Raw $script:NetForgePath
+        $xamlText = [regex]::Match($source, '(?s)\[xml\]\$xaml = @"\r?\n(.*?)\r?\n"@').Groups[1].Value
+        [xml]$xamlDoc = $xamlText
+        $ns = New-Object System.Xml.XmlNamespaceManager($xamlDoc.NameTable)
+        $ns.AddNamespace('p', 'http://schemas.microsoft.com/winfx/2006/xaml/presentation')
+        $ns.AddNamespace('x', 'http://schemas.microsoft.com/winfx/2006/xaml')
+        $policyGrid = @($xamlDoc.SelectNodes("//p:Grid[p:Grid.RowDefinitions][.//p:CheckBox[@x:Name='chkPublicIpLookup']]", $ns))[-1]
+        $rowCount = $policyGrid.SelectNodes('p:Grid.RowDefinitions/p:RowDefinition', $ns).Count
+        $usedRows = @($policyGrid.ChildNodes | Where-Object { $_.Attributes -and $_.GetAttribute('Grid.Row') } | ForEach-Object { [int]$_.GetAttribute('Grid.Row') })
+
+        ($usedRows | Measure-Object -Maximum).Maximum | Should -BeLessThan $rowCount
+        foreach ($name in @('chkDnsBenchmarkLookup', 'chkReleaseCheckLookup', 'chkRdapLookup')) {
+            $policyGrid.SelectSingleNode(".//p:CheckBox[@x:Name='$name']", $ns) | Should -Not -BeNullOrEmpty
+        }
+
+        $startup = $source.Substring($source.LastIndexOf('# INITIALIZATION'))
+        $startup | Should -Not -Match '(?m)^Update-PublicIP\s*$'
+        $source | Should -Match '\$btnShowPublicIP\.Add_Click\(\{ Update-PublicIP \}\)'
+    }
+}

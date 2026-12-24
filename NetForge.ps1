@@ -202,6 +202,9 @@ $script:PacketCapturePcapPath = ""
 $script:PacketCaptureKeepCount = 5
 $script:CachedPublicIP = $null
 $script:PublicIpLookupEnabled = $true
+$script:DnsBenchmarkEnabled = $true
+$script:ReleaseCheckEnabled = $true
+$script:RdapLookupEnabled = $true
 $script:ExternalSpeedTestEnabled = $true
 $script:SpeedTestEndpoint = "https://speed.cloudflare.com/__down?bytes=1048576"
 $script:DiscordWebhookEnabled = $false
@@ -379,6 +382,10 @@ $script:AccessibilityNames = @{
     btnRefreshAppRouting = "Refresh app interface guards"
     lstAppRoutingRules = "NetForge app interface guard list"
     chkPublicIpLookup = "Enable public IP lookup"
+    chkDnsBenchmarkLookup = "Enable DNS benchmark queries"
+    chkReleaseCheckLookup = "Enable the release check"
+    chkRdapLookup = "Enable RDAP lookups"
+    btnShowPublicIP = "Show public IP"
     chkExternalSpeedTest = "Allow external speed test downloads"
     cmbSpeedTestEndpoint = "Speed test endpoint"
     btnSaveEndpointPolicy = "Save endpoint policy"
@@ -426,7 +433,7 @@ $script:AccessibilityNames = @{
     lstHostsGroups = "Hosts group list"
 }
 $script:AccessibilityTabOrder = @(
-    "lstAdapters", "cmbUiTheme", "chkCompactMode", "btnRefresh", "chkAdvancedAdapters", "btnEnableAdapter", "btnDisableAdapter",
+    "lstAdapters", "cmbUiTheme", "chkCompactMode", "btnRefresh", "btnShowPublicIP", "chkAdvancedAdapters", "btnEnableAdapter", "btnDisableAdapter",
     "txtInterfaceMetric", "chkMetricIPv4", "chkMetricIPv6", "btnApplyMetric", "btnAutoMetric", "btnIPv4FirstMetric", "btnIPv6FirstMetric",
     "rbDHCP", "rbStatic", "txtIPAddress", "txtSubnet", "txtGateway", "txtPrefix", "chkConfigureIPv6Address", "txtIPv6Address", "txtIPv6Prefix", "txtIPv6Gateway", "btnApplyIP",
     "rbDnsDHCP", "rbDnsPreset", "rbDnsCustom", "txtDnsSearch", "cmbDnsCategory", "lstDnsPresets", "btnApplyDns", "btnDnsBenchmark",
@@ -439,7 +446,7 @@ $script:AccessibilityTabOrder = @(
     "txtPingTarget", "btnPing", "btnTraceroute", "btnMtrTrace", "btnPortScan", "btnReachabilityWizard", "btnPacketCapture", "btnCableDiagnostics", "btnNslookup", "btnRdapLookup", "txtPacketCaptureKeep", "btnOpenCaptureFolder",
     "txtRouteDestination", "txtRouteNextHop", "txtRouteMetric", "btnAddStaticRoute", "btnRemoveStaticRoute", "btnRefreshStaticRoutes", "lstStaticRoutes",
     "txtHostsGroupName", "txtHostsAddress", "txtHostsNames", "btnHostsAddEntry", "btnHostsToggleGroup", "btnHostsRemoveGroup", "btnHostsRefresh", "btnHostsApply", "lstHostsGroups",
-    "chkPublicIpLookup", "chkExternalSpeedTest", "cmbSpeedTestEndpoint", "btnSaveEndpointPolicy", "chkDiscordWebhook", "txtDiscordWebhookUrl", "btnSaveDiscordWebhook",
+    "chkPublicIpLookup", "chkDnsBenchmarkLookup", "chkReleaseCheckLookup", "chkRdapLookup", "chkExternalSpeedTest", "cmbSpeedTestEndpoint", "btnSaveEndpointPolicy", "chkDiscordWebhook", "txtDiscordWebhookUrl", "btnSaveDiscordWebhook",
     "txtDiagPingTarget", "btnDiagPing", "btnContinuousPing", "txtLatencyHistogramSeconds", "btnLatencyHistogram"
 )
 
@@ -708,6 +715,25 @@ function Get-AppSettingSecretValue {
     return [pscustomobject]$result
 }
 
+function Resolve-EndpointLookupSwitches {
+    param($Settings)
+
+    # PublicIpLookupEnabled used to cover every outside lookup, so a file written before the separate
+    # switches existed and that turned it off keeps all of them off.
+    $offPattern = '^(0|false|no|off|disabled)$'
+    $legacy = $true
+    if ($null -ne $Settings -and $null -ne $Settings.PublicIpLookupEnabled) {
+        $legacy = -not (([string]$Settings.PublicIpLookupEnabled).Trim() -match $offPattern)
+    }
+
+    $switches = [ordered]@{ PublicIpLookupEnabled = $legacy }
+    foreach ($switchName in @('DnsBenchmarkEnabled', 'ReleaseCheckEnabled', 'RdapLookupEnabled')) {
+        $rawValue = if ($null -ne $Settings) { $Settings.$switchName } else { $null }
+        $switches[$switchName] = if ($null -ne $rawValue) { -not (([string]$rawValue).Trim() -match $offPattern) } else { $legacy }
+    }
+    return $switches
+}
+
 if (Test-Path -LiteralPath $script:SettingsFile) {
     try {
         $settings = Read-TextFile -Path $script:SettingsFile | ConvertFrom-Json
@@ -741,9 +767,11 @@ if (Test-Path -LiteralPath $script:SettingsFile) {
         if ($null -ne $settings.CompactMode) {
             $script:CompactModeEnabled = ([string]$settings.CompactMode).Trim() -match '^(1|true|yes|on|enabled)$'
         }
-        if ($null -ne $settings.PublicIpLookupEnabled) {
-            $script:PublicIpLookupEnabled = -not (([string]$settings.PublicIpLookupEnabled).Trim() -match '^(0|false|no|off|disabled)$')
-        }
+        $lookupSwitches = Resolve-EndpointLookupSwitches -Settings $settings
+        $script:PublicIpLookupEnabled = [bool]$lookupSwitches.PublicIpLookupEnabled
+        $script:DnsBenchmarkEnabled = [bool]$lookupSwitches.DnsBenchmarkEnabled
+        $script:ReleaseCheckEnabled = [bool]$lookupSwitches.ReleaseCheckEnabled
+        $script:RdapLookupEnabled = [bool]$lookupSwitches.RdapLookupEnabled
         if ($null -ne $settings.ExternalSpeedTestEnabled) {
             $script:ExternalSpeedTestEnabled = -not (([string]$settings.ExternalSpeedTestEnabled).Trim() -match '^(0|false|no|off|disabled)$')
         }
@@ -1881,7 +1909,10 @@ function Apply-Localization {
                 <!-- Public IP -->
                 <StackPanel Grid.Column="2" Margin="0,0,24,0" VerticalAlignment="Center">
                     <TextBlock Text="PUBLIC IP" FontSize="9" Foreground="{DynamicResource TextMutedBrush}"/>
-                    <TextBlock x:Name="txtConnPublicIP" Text="--" FontSize="12" Foreground="{DynamicResource AccentBlueBrush}" FontFamily="Consolas"/>
+                    <StackPanel Orientation="Horizontal">
+                        <TextBlock x:Name="txtConnPublicIP" Text="--" FontSize="12" Foreground="{DynamicResource AccentBlueBrush}" FontFamily="Consolas" VerticalAlignment="Center" Margin="0,0,8,0"/>
+                        <Button x:Name="btnShowPublicIP" Content="Show public IP" Style="{StaticResource ModernButton}" Padding="8,1" FontSize="11" VerticalAlignment="Center"/>
+                    </StackPanel>
                 </StackPanel>
 
                 <!-- Gateway -->
@@ -3118,12 +3149,17 @@ function Apply-Localization {
                                             <RowDefinition Height="Auto"/>
                                             <RowDefinition Height="Auto"/>
                                             <RowDefinition Height="Auto"/>
+                                            <RowDefinition Height="Auto"/>
+                                            <RowDefinition Height="Auto"/>
                                         </Grid.RowDefinitions>
 
-                                        <StackPanel Grid.Row="0" Orientation="Horizontal" Margin="0,0,0,14">
-                                            <CheckBox x:Name="chkPublicIpLookup" Content="Public IP lookup" Style="{StaticResource ModernCheckBox}" IsChecked="True" Margin="0,0,24,0"/>
-                                            <CheckBox x:Name="chkExternalSpeedTest" Content="Allow external speed test downloads" Style="{StaticResource ModernCheckBox}" IsChecked="True"/>
-                                        </StackPanel>
+                                        <WrapPanel Grid.Row="0" Orientation="Horizontal" Margin="0,0,0,8">
+                                            <CheckBox x:Name="chkPublicIpLookup" Content="Public IP lookup" Style="{StaticResource ModernCheckBox}" IsChecked="True" Margin="0,0,24,6"/>
+                                            <CheckBox x:Name="chkDnsBenchmarkLookup" Content="DNS benchmark" Style="{StaticResource ModernCheckBox}" IsChecked="True" Margin="0,0,24,6"/>
+                                            <CheckBox x:Name="chkReleaseCheckLookup" Content="GitHub release check" Style="{StaticResource ModernCheckBox}" IsChecked="True" Margin="0,0,24,6"/>
+                                            <CheckBox x:Name="chkRdapLookup" Content="RDAP address lookup" Style="{StaticResource ModernCheckBox}" IsChecked="True" Margin="0,0,24,6"/>
+                                            <CheckBox x:Name="chkExternalSpeedTest" Content="Allow external speed test downloads" Style="{StaticResource ModernCheckBox}" IsChecked="True" Margin="0,0,0,6"/>
+                                        </WrapPanel>
 
                                         <Grid Grid.Row="1" Margin="0,0,0,12">
                                             <Grid.ColumnDefinitions>
@@ -7176,6 +7212,7 @@ function Invoke-WifiDisconnect {
 function Complete-PublicIpLookup {
     param($Result, [string]$ErrorMessage, [hashtable]$State)
 
+    if ($script:btnShowPublicIP) { $script:btnShowPublicIP.IsEnabled = $true }
     $info = @($Result)[0]
     if ($ErrorMessage -or -not $info) {
         $script:txtConnPublicIP.Text = "Error"
@@ -7192,15 +7229,23 @@ function Complete-PublicIpLookup {
     }
 }
 
+# Runs only when the user asks for it (Show public IP), so starting NetForge contacts no outside service.
 function Update-PublicIP {
     if (-not $script:PublicIpLookupEnabled) {
         $script:CachedPublicIP = $null
         if ($script:txtConnPublicIP) {
             $script:txtConnPublicIP.Text = "Disabled"
         }
-        Set-EndpointPolicyStatus -Message "Public IP lookup is disabled. No public-IP endpoint contacted."
+        $offMessage = Get-UiString -Key "message.publicIpLookupOff" -DefaultValue "Public IP lookup is off in the endpoint policy on the Diagnostics tab. Nothing was sent."
+        Set-EndpointPolicyStatus -Message $offMessage
+        Update-Status $offMessage -Type Warning
         Write-OperationLog -Action "PublicIPLookup" -Result "Skipped" -Detail "Public IP lookup disabled by endpoint policy."
         return
+    }
+
+    if ($script:btnShowPublicIP) { $script:btnShowPublicIP.IsEnabled = $false }
+    if ($script:txtConnPublicIP) {
+        $script:txtConnPublicIP.Text = Get-UiString -Key "message.checking" -DefaultValue "Checking..."
     }
 
     $endpointList = @(Get-PublicIpEndpointList | Where-Object { Test-HttpsEndpointUri -Uri $_ })
@@ -8046,8 +8091,8 @@ function Complete-DnsBenchmark {
 }
 
 function Invoke-DnsBenchmark {
-    if (-not $script:PublicIpLookupEnabled) {
-        $script:txtDnsBenchmarkOutput.Text = "DNS benchmark is unavailable when endpoint policy is disabled."
+    if (-not $script:DnsBenchmarkEnabled) {
+        $script:txtDnsBenchmarkOutput.Text = Get-UiString -Key "message.dnsBenchmarkOff" -DefaultValue "DNS benchmark is off in the endpoint policy on the Diagnostics tab. No resolver was queried."
         Update-Status "DNS benchmark skipped: endpoint policy disabled" -Type Warning
         return
     }
@@ -8319,8 +8364,8 @@ function Complete-ReleaseCheck {
 function Invoke-CheckRelease {
     $script:txtReleaseCheckVersion.Text = "Current version: $script:AppVersion"
 
-    if (-not $script:PublicIpLookupEnabled) {
-        $script:txtReleaseCheckOutput.Text = "Release check is unavailable when public IP / external endpoint policy is disabled."
+    if (-not $script:ReleaseCheckEnabled) {
+        $script:txtReleaseCheckOutput.Text = Get-UiString -Key "message.releaseCheckOff" -DefaultValue "Release check is off in the endpoint policy on the Diagnostics tab. GitHub wasn't contacted."
         Update-Status "Release check skipped: endpoint policy disabled" -Type Warning
         return
     }
@@ -11556,6 +11601,9 @@ function Get-KnownSettingNames {
         'UiTheme',
         'CompactMode',
         'PublicIpLookupEnabled',
+        'DnsBenchmarkEnabled',
+        'ReleaseCheckEnabled',
+        'RdapLookupEnabled',
         'ExternalSpeedTestEnabled',
         'SpeedTestEndpoint',
         'DiscordWebhookEnabled',
@@ -11859,9 +11907,41 @@ function Set-EndpointPolicyStatus {
     }
 }
 
+function Get-EndpointLookupSwitchControls {
+    return @(
+        @{ Setting = 'PublicIpLookupEnabled'; Control = 'chkPublicIpLookup' },
+        @{ Setting = 'DnsBenchmarkEnabled'; Control = 'chkDnsBenchmarkLookup' },
+        @{ Setting = 'ReleaseCheckEnabled'; Control = 'chkReleaseCheckLookup' },
+        @{ Setting = 'RdapLookupEnabled'; Control = 'chkRdapLookup' }
+    )
+}
+
+function Format-EndpointLookupSummary {
+    $onText = Get-UiString -Key "message.lookupOn" -DefaultValue "on"
+    $offText = Get-UiString -Key "message.lookupOff" -DefaultValue "off"
+    $parts = foreach ($entry in @(
+        @{ Label = (Get-UiString -Key "checkbox.publicIpLookup" -DefaultValue "Public IP lookup"); Enabled = $script:PublicIpLookupEnabled },
+        @{ Label = (Get-UiString -Key "checkbox.dnsBenchmarkLookup" -DefaultValue "DNS benchmark"); Enabled = $script:DnsBenchmarkEnabled },
+        @{ Label = (Get-UiString -Key "checkbox.releaseCheckLookup" -DefaultValue "GitHub release check"); Enabled = $script:ReleaseCheckEnabled },
+        @{ Label = (Get-UiString -Key "checkbox.rdapLookup" -DefaultValue "RDAP address lookup"); Enabled = $script:RdapLookupEnabled }
+    )) {
+        "$($entry.Label): $(if ($entry.Enabled) { $onText } else { $offText })"
+    }
+    return ($parts -join ", ")
+}
+
 function Initialize-EndpointPolicyControls {
-    if ($script:chkPublicIpLookup) {
-        $script:chkPublicIpLookup.IsChecked = [bool]$script:PublicIpLookupEnabled
+    foreach ($entry in Get-EndpointLookupSwitchControls) {
+        $checkBox = Get-Variable -Scope Script -Name $entry.Control -ValueOnly -ErrorAction SilentlyContinue
+        if ($checkBox) {
+            $checkBox.IsChecked = [bool](Get-Variable -Scope Script -Name $entry.Setting -ValueOnly)
+        }
+    }
+    if ($script:btnShowPublicIP) {
+        $script:btnShowPublicIP.ToolTip = Get-UiString -Key "tooltip.showPublicIp" -DefaultValue "Asks an outside service for your public address. Nothing is sent until you click."
+    }
+    if (-not $script:PublicIpLookupEnabled -and $script:txtConnPublicIP) {
+        $script:txtConnPublicIP.Text = "Disabled"
     }
     if ($script:chkExternalSpeedTest) {
         $script:chkExternalSpeedTest.IsChecked = [bool]$script:ExternalSpeedTestEnabled
@@ -11888,12 +11968,16 @@ function Initialize-EndpointPolicyControls {
     }
 
     $speedLabel = if ($script:ExternalSpeedTestEnabled) { (Resolve-SpeedTestEndpoint -Endpoint $script:SpeedTestEndpoint).Name } else { "disabled" }
-    $publicLabel = if ($script:PublicIpLookupEnabled) { "enabled" } else { "disabled" }
-    Set-EndpointPolicyStatus -Message "Public IP lookup: $publicLabel. Speed test endpoint: $speedLabel."
+    Set-EndpointPolicyStatus -Message "$(Format-EndpointLookupSummary). Speed test endpoint: $speedLabel."
 }
 
 function Save-EndpointPolicySettings {
-    $publicEnabled = ($script:chkPublicIpLookup -and $script:chkPublicIpLookup.IsChecked -eq $true)
+    $lookupValues = [ordered]@{}
+    foreach ($entry in Get-EndpointLookupSwitchControls) {
+        $checkBox = Get-Variable -Scope Script -Name $entry.Control -ValueOnly -ErrorAction SilentlyContinue
+        $lookupValues[$entry.Setting] = [bool]($checkBox -and $checkBox.IsChecked -eq $true)
+    }
+    $publicEnabled = $lookupValues.PublicIpLookupEnabled
     $speedEnabled = ($script:chkExternalSpeedTest -and $script:chkExternalSpeedTest.IsChecked -eq $true)
     $endpointUrl = $script:SpeedTestEndpoint
 
@@ -11907,7 +11991,9 @@ function Save-EndpointPolicySettings {
     }
 
     try {
-        Save-AppSetting -Name "PublicIpLookupEnabled" -Value $publicEnabled
+        foreach ($settingName in $lookupValues.Keys) {
+            Save-AppSetting -Name $settingName -Value $lookupValues[$settingName]
+        }
         Save-AppSetting -Name "ExternalSpeedTestEnabled" -Value $speedEnabled
         Save-AppSetting -Name "SpeedTestEndpoint" -Value $endpoint.Url
     } catch {
@@ -11916,22 +12002,26 @@ function Save-EndpointPolicySettings {
         return
     }
 
-    $script:PublicIpLookupEnabled = $publicEnabled
+    foreach ($settingName in $lookupValues.Keys) {
+        Set-Variable -Scope Script -Name $settingName -Value $lookupValues[$settingName]
+    }
     $script:ExternalSpeedTestEnabled = $speedEnabled
     $script:SpeedTestEndpoint = $endpoint.Url
 
     if ($script:btnSpeedTest) {
         $script:btnSpeedTest.IsEnabled = $speedEnabled
     }
+    # Turning the lookup back on doesn't run it; the address waits for a click on Show public IP.
     if (-not $publicEnabled -and $script:txtConnPublicIP) {
         $script:CachedPublicIP = $null
         $script:txtConnPublicIP.Text = "Disabled"
     } elseif ($publicEnabled -and $script:txtConnPublicIP -and $script:txtConnPublicIP.Text -eq "Disabled") {
-        Update-PublicIP
+        $script:txtConnPublicIP.Text = "--"
     }
 
-    Write-OperationLog -Action "EndpointPolicy" -Result "Saved" -Detail "PublicIpLookupEnabled=$publicEnabled; ExternalSpeedTestEnabled=$speedEnabled; SpeedTestEndpoint=$($endpoint.Url)"
-    Set-EndpointPolicyStatus -Message "Policy saved. Public IP lookup: $publicEnabled. Speed test endpoint: $($endpoint.Name)."
+    $lookupDetail = ($lookupValues.Keys | ForEach-Object { "$_=$($lookupValues[$_])" }) -join "; "
+    Write-OperationLog -Action "EndpointPolicy" -Result "Saved" -Detail "$lookupDetail; ExternalSpeedTestEnabled=$speedEnabled; SpeedTestEndpoint=$($endpoint.Url)"
+    Set-EndpointPolicyStatus -Message "Policy saved. $(Format-EndpointLookupSummary). Speed test endpoint: $($endpoint.Name)."
     Update-Status "Endpoint policy saved" -Type Success
 }
 
@@ -16476,8 +16566,8 @@ function Invoke-RdapLookup {
         return
     }
 
-    if (-not $script:PublicIpLookupEnabled) {
-        Set-DiagOutput "RDAP lookup is unavailable when endpoint policy is disabled."
+    if (-not $script:RdapLookupEnabled) {
+        Set-DiagOutput (Get-UiString -Key "message.rdapLookupOff" -DefaultValue "RDAP lookup is off in the endpoint policy on the Diagnostics tab. Nothing was sent.")
         Update-Status "RDAP lookup skipped: endpoint policy disabled" -Type Warning
         return
     }
@@ -17437,6 +17527,7 @@ $btnLatencyHistogram.Add_Click({ Invoke-LatencyHistogram })
 $btnSpeedTest.Add_Click({ Invoke-SpeedTest })
 $btnDnsLookup.Add_Click({ Invoke-DnsLookup })
 $btnSaveEndpointPolicy.Add_Click({ Save-EndpointPolicySettings })
+$btnShowPublicIP.Add_Click({ Update-PublicIP })
 $btnSaveDiscordWebhook.Add_Click({ Save-DiscordWebhookSettings })
 $btnCheckRelease.Add_Click({ Invoke-CheckRelease })
 $btnSaveLocale.Add_Click({ Save-LocaleSelection })
@@ -17551,7 +17642,6 @@ if ($userContextNotice) {
     Update-Status $userContextNotice -Type Warning
 }
 Update-ConnectionStatus
-Update-PublicIP
 Show-WifiActionState
 Update-RdpProfileControls
 Invoke-WifiNetworkScan
