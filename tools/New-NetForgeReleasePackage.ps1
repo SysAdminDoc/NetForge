@@ -89,6 +89,10 @@ $escapedVersion = [regex]::Escape($version)
 if ($scriptText -notmatch "\`$script:AppVersion\s*=\s*`"$escapedVersion`"") {
     throw "NetForge.ps1 AppVersion does not match version.json ($version). Run Set-NetForgeVersion.ps1 first."
 }
+& (Join-Path $PSScriptRoot 'Build-NetForge.ps1') -Check -RepoRoot $repoRoot
+if ($LASTEXITCODE -ne 0) {
+    throw "NetForge.ps1 doesn't match src\. Run tools\Build-NetForge.ps1 after editing src\, or -Split after editing NetForge.ps1."
+}
 $readmePath = Join-Path $repoRoot 'README.md'
 if (Test-Path -LiteralPath $readmePath) {
     $readmeText = Get-Content -Raw -LiteralPath $readmePath

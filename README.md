@@ -225,6 +225,17 @@ Prefer the current `main` branch over a tagged release? Grab it from GitHub's [D
 .\NetForge.ps1 -RestoreSnapshot "$env:APPDATA\NetForge\snapshots\<file>.json"
 ```
 
+### Building from Source
+`NetForge.ps1` is what ships, but it's built from one file per section in `src\`. Edit those and rebuild, or edit `NetForge.ps1` directly and split it back:
+
+```powershell
+.\tools\Build-NetForge.ps1          # writes NetForge.ps1 from src\
+.\tools\Build-NetForge.ps1 -Split   # updates src\ after an edit to NetForge.ps1
+.\tools\Build-NetForge.ps1 -Check   # exits 1 when the two differ
+```
+
+A new `src\` file starts wherever a `# ====` section banner is added. The local checks and the release package both refuse to run while `NetForge.ps1` and `src\` differ.
+
 ### Local Checks
 ```powershell
 .\tools\Test-NetForge.ps1
@@ -339,7 +350,7 @@ Contributions are welcome! Please feel free to submit a Pull Request.
 
 1. Fork the repository
 2. Create your feature branch (`git checkout -b feature/AmazingFeature`)
-3. Commit your changes (`git commit -m 'Add some AmazingFeature'`)
+3. Make your change in `src\` (or in `NetForge.ps1`, then run `.\tools\Build-NetForge.ps1 -Split`) and commit both (`git commit -m 'Add some AmazingFeature'`)
 4. Push to the branch (`git push origin feature/AmazingFeature`)
 5. Open a Pull Request
 

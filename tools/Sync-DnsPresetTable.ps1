@@ -48,6 +48,9 @@ if ($Check) {
 if ($tableStale) {
     Write-NetForgeText -Path $scriptPath -Text $updatedScript
     Write-Host "Rebuilt the DNS preset table in NetForge.ps1."
+    # src\ holds the same script cut into sections, so it takes the new table too.
+    & (Join-Path $PSScriptRoot 'Build-NetForge.ps1') -Split -RepoRoot $repoRoot
+    if ($LASTEXITCODE -ne 0) { throw "Couldn't update src\ from NetForge.ps1." }
 }
 if ($hashStale) {
     Write-NetForgeText -Path $hashPath -Text "$hashLine`n"

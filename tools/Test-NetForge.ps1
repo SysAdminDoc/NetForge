@@ -27,6 +27,10 @@ if (-not (Test-Path -LiteralPath (Join-Path $stringsPath 'en-US.json'))) {
 if (-not (Test-Path -LiteralPath (Join-Path $stringsPath 'es-ES.json'))) {
     throw "strings/es-ES.json was not found."
 }
+& (Join-Path $PSScriptRoot 'Build-NetForge.ps1') -Check -RepoRoot $repoRoot
+if ($LASTEXITCODE -ne 0) {
+    throw "NetForge.ps1 doesn't match src\. Run tools\Build-NetForge.ps1 after editing src\, or -Split after editing NetForge.ps1."
+}
 
 $versionMetadata = Get-Content -Raw -LiteralPath $versionPath | ConvertFrom-Json
 $version = [string]$versionMetadata.Version

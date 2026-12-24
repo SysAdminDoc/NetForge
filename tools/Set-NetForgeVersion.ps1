@@ -49,6 +49,9 @@ $scriptText = $scriptText -replace '\$script:AppVersion = "\d+\.\d+\.\d+"', "`$s
 $scriptText = $scriptText -replace 'Text="v\d+\.\d+\.\d+"', "Text=`"v$Version`""
 $scriptText = $scriptText -replace 'NetForge v\d+\.\d+\.\d+ \|', "NetForge v$Version |"
 Set-Utf8Text -Path $scriptPath -Text $scriptText
+# src\ holds the same script cut into sections, so it takes the new version too.
+& (Join-Path $PSScriptRoot 'Build-NetForge.ps1') -Split -RepoRoot $repoRoot
+if ($LASTEXITCODE -ne 0) { throw "Couldn't update src\ from NetForge.ps1." }
 
 $readmePath = Join-Path $repoRoot 'README.md'
 if (Test-Path -LiteralPath $readmePath) {
