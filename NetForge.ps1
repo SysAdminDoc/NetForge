@@ -7067,10 +7067,10 @@ function Format-DhcpLeaseInfo {
     $leaseObtained = $null
     $leaseExpires = $null
     if ($CimConfig.PSObject.Properties['DHCPLeaseObtained'] -and $null -ne $CimConfig.DHCPLeaseObtained) {
-        try { $leaseObtained = [datetime]$CimConfig.DHCPLeaseObtained } catch { }
+        $leaseObtained = $CimConfig.DHCPLeaseObtained -as [datetime]
     }
     if ($CimConfig.PSObject.Properties['DHCPLeaseExpires'] -and $null -ne $CimConfig.DHCPLeaseExpires) {
-        try { $leaseExpires = [datetime]$CimConfig.DHCPLeaseExpires } catch { }
+        $leaseExpires = $CimConfig.DHCPLeaseExpires -as [datetime]
     }
 
     $parts = @($server)
@@ -11637,6 +11637,7 @@ function Get-DoqProxyTrustReport {
         Authenticode = $null
         Signer = $null
         ModifiedTime = $null
+        Problems = @()
     }
 
     if ([string]::IsNullOrWhiteSpace($ProxyPath) -or -not (Test-Path -LiteralPath $ProxyPath -PathType Leaf)) {
@@ -11647,14 +11648,18 @@ function Get-DoqProxyTrustReport {
         $item = Get-Item -LiteralPath $ProxyPath -ErrorAction Stop
         $report.ModifiedTime = $item.LastWriteTime.ToString('o')
         $report.Version = [string]$item.VersionInfo.FileVersion
-    } catch { }
+    } catch {
+        $report.Problems += "Couldn't read the file details: $($_.Exception.Message)"
+    }
 
     try {
         if (Get-Command 'Get-FileHash' -ErrorAction SilentlyContinue) {
             $hash = Get-FileHash -LiteralPath $ProxyPath -Algorithm SHA256 -ErrorAction Stop
             $report.SHA256 = $hash.Hash
         }
-    } catch { }
+    } catch {
+        $report.Problems += "Couldn't compute the SHA256: $($_.Exception.Message)"
+    }
 
     try {
         if (Get-Command 'Get-AuthenticodeSignature' -ErrorAction SilentlyContinue) {
@@ -11662,7 +11667,9 @@ function Get-DoqProxyTrustReport {
             $report.Authenticode = $sig.Status.ToString()
             if ($sig.SignerCertificate) { $report.Signer = $sig.SignerCertificate.Subject }
         }
-    } catch { }
+    } catch {
+        $report.Problems += "Couldn't check the signature: $($_.Exception.Message)"
+    }
 
     if ($WithoutRunning) { return $report }
 
@@ -11672,7 +11679,9 @@ function Get-DoqProxyTrustReport {
         if ($LASTEXITCODE -eq 0 -and -not [string]::IsNullOrWhiteSpace($versionOutput.Trim())) {
             $report.Version = $versionOutput.Trim()
         }
-    } catch { }
+    } catch {
+        $report.Problems += "Couldn't run it with --version: $($_.Exception.Message)"
+    }
 
     return $report
 }
@@ -11687,6 +11696,7 @@ function Format-DoqProxyTrustLines {
     if ($Report.Authenticode) { $lines += "Authenticode: $($Report.Authenticode)" }
     if ($Report.Signer) { $lines += "Signed by: $($Report.Signer)" }
     if ($Report.ModifiedTime) { $lines += "Modified: $($Report.ModifiedTime)" }
+    foreach ($problem in @($Report.Problems | Where-Object { $_ })) { $lines += $problem }
     if ($lines.Count -eq 0) { $lines += "No binary trust information available." }
     return $lines
 }
@@ -11759,7 +11769,9 @@ function Format-DoqProxyHealthState {
             if ($stderrLines.Count -gt 0) {
                 $lastError = ($stderrLines -join " ").Substring(0, [Math]::Min(($stderrLines -join " ").Length, 300))
             }
-        } catch { }
+        } catch {
+            $lastError = "Couldn't read the proxy's error log: $($_.Exception.Message)"
+        }
     }
 
     if ($Process.HasExited) {

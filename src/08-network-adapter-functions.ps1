@@ -385,10 +385,10 @@ function Format-DhcpLeaseInfo {
     $leaseObtained = $null
     $leaseExpires = $null
     if ($CimConfig.PSObject.Properties['DHCPLeaseObtained'] -and $null -ne $CimConfig.DHCPLeaseObtained) {
-        try { $leaseObtained = [datetime]$CimConfig.DHCPLeaseObtained } catch { }
+        $leaseObtained = $CimConfig.DHCPLeaseObtained -as [datetime]
     }
     if ($CimConfig.PSObject.Properties['DHCPLeaseExpires'] -and $null -ne $CimConfig.DHCPLeaseExpires) {
-        try { $leaseExpires = [datetime]$CimConfig.DHCPLeaseExpires } catch { }
+        $leaseExpires = $CimConfig.DHCPLeaseExpires -as [datetime]
     }
 
     $parts = @($server)

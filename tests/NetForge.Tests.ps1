@@ -3152,6 +3152,22 @@ Describe 'DoQ proxy trust and session helpers' {
         $lines[0] | Should -Be 'No binary trust information available.'
     }
 
+    It 'says why a trust field is missing' {
+        $report = [pscustomobject]@{
+            FullPath = 'C:\tools\dnsproxy.exe'
+            Version = $null
+            SHA256 = $null
+            Authenticode = 'Valid'
+            ModifiedTime = $null
+            Problems = @("Couldn't compute the SHA256: The file is in use.")
+        }
+
+        $lines = @(Format-DoqProxyTrustLines -Report $report)
+
+        $lines.Count | Should -Be 3
+        $lines[2] | Should -Be "Couldn't compute the SHA256: The file is in use."
+    }
+
     It 'builds timestamped stdout and stderr log paths' {
         $logPaths = Get-DoqProxyLogPaths -LogsDirectory 'C:\AppData\NetForge\Logs' -Timestamp ([datetime]'2026-06-29T09:30:45')
 
