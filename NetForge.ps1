@@ -204,6 +204,8 @@ $script:PortScanRunning = $false
 $script:FreeAddressScanRunning = $false
 $script:FreeAddressSuggestion = ""
 $script:FreeAddressScanDelayMs = 50
+# With no range typed, the scan stops once this many addresses stay silent; each silent one costs about 3 seconds.
+$script:FreeAddressStopAfterSilent = 5
 $script:ReachabilityWizardRunning = $false
 $script:PacketCaptureRunning = $false
 $script:PacketCaptureEtlPath = ""
@@ -17264,7 +17266,7 @@ function Get-FreeAddressScanPlan {
 function Get-ArpProbeScript {
     # Runs in a background runspace. -Sender stands in for SendARP in tests.
     return {
-        param([string[]]$Addresses, [string]$SourceAddress, [int]$DelayMilliseconds, [scriptblock]$Sender)
+        param([string[]]$Addresses, [string]$SourceAddress, [int]$DelayMilliseconds, [scriptblock]$Sender, [int]$StopAfterSilent = 0)
 
         if ($null -eq $Sender) {
             if (-not ('NetForge.ArpProbe' -as [type])) {
@@ -17298,10 +17300,12 @@ function Get-ArpProbeScript {
                 $answered += [pscustomobject]@{ IPAddress = $Addresses[$index]; MacAddress = $macText }
             } else {
                 $silent += $Addresses[$index]
+                if ($StopAfterSilent -gt 0 -and $silent.Count -ge $StopAfterSilent) { break }
             }
         }
 
-        return [pscustomobject]@{ Answered = $answered; Silent = $silent; ElapsedMs = [int]$watch.ElapsedMilliseconds }
+        $stoppedEarly = ($answered.Count + $silent.Count) -lt $Addresses.Count
+        return [pscustomobject]@{ Answered = $answered; Silent = $silent; ElapsedMs = [int]$watch.ElapsedMilliseconds; StoppedEarly = $stoppedEarly }
     }
 }
 
@@ -17316,6 +17320,9 @@ function Format-FreeAddressScanResult {
     $answered = @($Scan.Answered | Where-Object { $_ })
     $checked = $answered.Count + @($Scan.Silent | Where-Object { $_ }).Count
     $lines = @((Get-UiString -Key "freeScan.summaryFormat" -DefaultValue "Checked {0} addresses on {1} in {2} seconds.") -f $checked, $Network, [math]::Round($Scan.ElapsedMs / 1000, 1))
+    if ($Scan.StoppedEarly) {
+        $lines += (Get-UiString -Key "freeScan.stoppedEarlyFormat" -DefaultValue "Stopped once {0} addresses didn't answer. Type a range to check more of the subnet.") -f @($Scan.Silent | Where-Object { $_ }).Count
+    }
     if ($answered.Count -gt 0) {
         $lines += Get-UiString -Key "freeScan.answeredHeader" -DefaultValue "In use (these answered):"
         foreach ($device in $answered) {
@@ -17369,6 +17376,9 @@ function Invoke-FreeAddressScan {
 
     $ps = [PowerShell]::Create()
     $ps.AddScript((Get-ArpProbeScript)).AddArgument([string[]]$plan.Addresses).AddArgument($localAddress).AddArgument($script:FreeAddressScanDelayMs) | Out-Null
+    if ([string]::IsNullOrWhiteSpace($script:txtFreeAddressRange.Text)) {
+        $ps.AddParameter('StopAfterSilent', $script:FreeAddressStopAfterSilent) | Out-Null
+    }
     # SendARP waits up to about 3 seconds for an address that doesn't answer.
     Start-BackgroundWork -PowerShell $ps -OnCompleted 'Complete-FreeAddressScan' -TimeoutSeconds (30 + 4 * $plan.Addresses.Count) -State @{ Network = $plan.Network; Gateway = $gateway; Adapter = $adapter.Name }
 }

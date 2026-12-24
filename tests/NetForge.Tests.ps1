@@ -5194,4 +5194,20 @@ Describe 'Free address finder' {
         $text | Should -Match "switched off or asleep doesn't answer"
         $text | Should -Not -Match 'Suggested free address: 192\.168\.1\.1\b'
     }
+
+    It 'stops after the set number of silent addresses so a whole subnet does not take minutes' {
+        $asked = New-Object System.Collections.ArrayList
+        $sender = { param([string]$Destination, [string]$Source) [void]$asked.Add($Destination); '' }.GetNewClosure()
+        $addresses = @(2..21 | ForEach-Object { "10.0.0.$_" })
+
+        $scan = & (Get-ArpProbeScript) -Addresses $addresses -SourceAddress '10.0.0.1' -DelayMilliseconds 1 -Sender $sender -StopAfterSilent 3
+
+        $asked.Count | Should -Be 3
+        @($scan.Silent) | Should -Be @('10.0.0.2', '10.0.0.3', '10.0.0.4')
+        $scan.StoppedEarly | Should -BeTrue
+        Format-FreeAddressScanResult -Scan $scan -Network '10.0.0.0/24' -Gateway '10.0.0.1' -Suggestion '10.0.0.2' | Should -Match 'Stopped once 3 addresses'
+
+        $full = & (Get-ArpProbeScript) -Addresses @('10.0.0.2', '10.0.0.3') -SourceAddress '10.0.0.1' -DelayMilliseconds 1 -Sender $sender
+        $full.StoppedEarly | Should -BeFalse
+    }
 }

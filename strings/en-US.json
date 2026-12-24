@@ -364,6 +364,7 @@
     "freeScan.noneAnswered": "No address in the range answered.",
     "freeScan.suggestionFormat": "Suggested free address: {0}",
     "freeScan.allAnswered": "Every address in the range answered, so none of them is free.",
+    "freeScan.stoppedEarlyFormat": "Stopped once {0} addresses didn't answer. Type a range to check more of the subnet.",
     "freeScan.caveat": "A device that's switched off or asleep doesn't answer, so it can still own an address that looks free. Check the router's DHCP leases and reservations before you use it."
   }
 }

@@ -261,7 +261,7 @@
     "message.rdapLookupOff": "La consulta RDAP está desactivada en la política de endpoints de la pestaña Diagnósticos. No se envió nada.",
     "message.lookupOn": "activada",
     "message.lookupOff": "desactivada",
-    "tooltip.showPublicIp": "Pide tu dirección pública a un servicio externo. No se envía nada hasta que hagas clic.",
+    "tooltip.showPublicIp": "Consulta su dirección pública en un servicio externo. No se envía nada hasta que haga clic.",
     "message.discordWebhookDefault": "Las notificaciones webhook de Discord estan desactivadas.",
     "message.appRoutingDefault": "Bloquea la app seleccionada en otros adaptadores actuales usando filtros de interfaz de Firewall de Windows.",
     "message.everyDay": "Todos los días",
@@ -271,7 +271,7 @@
     "message.mappedDriveFormat": "Una unidad por linea, por ejemplo Z: \\\\server\\share",
     "message.checking": "Comprobando...",
     "message.nextDnsEndpointDefault": "Rellena campos DoH, DoT y DoQ desde un ID de configuración NextDNS.",
-    "message.nextDnsIdNeeded": "{0} necesita tu ID de configuración de NextDNS. Escríbelo en Endpoints de cuenta, en la pestaña DNS.",
+    "message.nextDnsIdNeeded": "{0} necesita su ID de configuración de NextDNS. Escríbalo en Endpoints de cuenta, en la pestaña DNS.",
     "dnsState.notRegistered": "No registrado",
     "dnsState.registered": "Registrado",
     "dnsState.inUse": "En uso",
@@ -364,6 +364,7 @@
     "freeScan.noneAnswered": "Ninguna dirección del rango respondió.",
     "freeScan.suggestionFormat": "Dirección libre sugerida: {0}",
     "freeScan.allAnswered": "Todas las direcciones del rango respondieron, así que ninguna está libre.",
-    "freeScan.caveat": "Un dispositivo apagado o en suspensión no responde, así que puede tener una dirección que parece libre. Revisa las concesiones y reservas DHCP del router antes de usarla."
+    "freeScan.stoppedEarlyFormat": "Se detuvo cuando {0} direcciones no respondieron. Escriba un intervalo para revisar más direcciones de la subred.",
+    "freeScan.caveat": "Un dispositivo apagado o en suspensión no responde, así que puede tener una dirección que parece libre. Revise las concesiones y reservas DHCP del router antes de usarla."
   }
 }
