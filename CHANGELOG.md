@@ -2,6 +2,10 @@
 
 All notable changes to NetForge will be documented in this file.
 
+## Unreleased
+
+- Docs: The README screenshot shows the v1.59.0 window.
+
 ## [v1.59.0] - 2026-12-24
 
 - Fixed: Ping Test, Ping, Traceroute, Continuous Ping, DNS Lookup, Port Scan, MTR, the Reachability Wizard, Latency Histogram, Speed Test, RDAP and the release check show their results again, and their buttons come back when the work ends.
