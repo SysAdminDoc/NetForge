@@ -2712,9 +2712,11 @@ Describe 'Auto-apply inspector' {
     BeforeAll {
         Import-NetForgeFunction -Name @(
             'ConvertTo-CleanMacAddress',
+            'Get-UiString',
             'Format-AutoApplyInspectorLine',
             'Format-AutoApplyInspectorReport'
         )
+        $script:StringResources = @{}
     }
 
     It 'reports matched status when SSID matches' {
@@ -4705,5 +4707,41 @@ Describe 'WLAN API conversion' {
         $denied = ConvertFrom-WlanScanResult -Result ([pscustomobject]@{ Error = 0; Scans = @([pscustomobject]@{ InterfaceGuid = '092a2890-bd74-4886-bc9c-eacb7ef56294'; State = 4; ScanError = 5; NetworkError = 5; BssError = 5 }) })
         $denied.LocationDenied | Should -BeTrue
         $denied.Networks.Count | Should -Be 0
+    }
+}
+
+Describe 'Wi-Fi location access' {
+    BeforeAll {
+        Import-NetForgeFunction -Name @(
+            'ConvertTo-CleanMacAddress',
+            'Get-UiString',
+            'Format-AutoApplyInspectorLine',
+            'Format-AutoApplyInspectorReport',
+            'Open-LocationPrivacySettings'
+        )
+        $script:StringResources = @{}
+    }
+
+    It 'shows SSID rules as unavailable instead of no match when location access is off' {
+        $profile = [pscustomobject]@{ Name = 'Clinic'; AutoApply = $true; MatchSSID = 'ClinicWiFi'; MatchGatewayMac = '' }
+        $signature = [pscustomobject]@{ SSID = ''; SsidUnavailable = $true; Gateway = '10.0.0.1'; GatewayMac = '' }
+
+        $line = Format-AutoApplyInspectorLine -ProfileData $profile -Signature $signature
+        $report = Format-AutoApplyInspectorReport -Lines @($line) -Signature $signature
+
+        $line.Status | Should -Be 'SsidUnavailable'
+        $line.Reason | Should -Match 'SSID unavailable'
+        $report | Should -Match '\[N/A\] Clinic'
+        $report | Should -Match 'SSID: SSID unavailable'
+    }
+
+    It 'opens the Windows location privacy page' {
+        function Write-OperationLog { }
+        function Update-Status { }
+        Mock Start-Process { }
+
+        Open-LocationPrivacySettings
+
+        Should -Invoke Start-Process -Times 1 -Exactly -ParameterFilter { $FilePath -eq 'ms-settings:privacy-location' }
     }
 }

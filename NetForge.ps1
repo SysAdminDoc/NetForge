@@ -219,6 +219,7 @@ $script:SpeedTestRunning = $false
 $script:WifiScanRunning = $false
 $script:WifiNetworks = @()
 $script:WifiInterfaceName = $null
+$script:WifiLocationDenied = $false
 $script:DiagOutputRun = 0
 $script:DiagOutputFooter = ""
 $script:DohUdpFallbackChoice = $null
@@ -318,6 +319,7 @@ $script:AccessibilityNames = @{
     txtWifiSpectrumOutput = "WiFi spectrum channel utilization"
     btnWifiConnect = "Connect WiFi network"
     btnWifiDisconnect = "Disconnect WiFi"
+    btnWifiLocationSettings = "Open Windows location settings"
     lstProfiles = "Saved profile list"
     btnNewProfile = "Create new profile"
     btnDeleteProfile = "Delete selected profile"
@@ -2545,6 +2547,17 @@ function Apply-Localization {
                         <ScrollViewer VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
                             <StackPanel Margin="24">
                                 <TextBlock Text="WIFI NETWORKS" FontSize="11" FontWeight="SemiBold" Foreground="{DynamicResource TextMutedBrush}" Margin="0,0,0,12"/>
+
+                                <Border x:Name="pnlWifiLocationNotice" Background="{DynamicResource BgSecondaryBrush}" CornerRadius="8" BorderBrush="{DynamicResource AccentOrangeBrush}" BorderThickness="1" Padding="16,12" Margin="0,0,0,12" Visibility="Collapsed">
+                                    <Grid>
+                                        <Grid.ColumnDefinitions>
+                                            <ColumnDefinition Width="*"/>
+                                            <ColumnDefinition Width="Auto"/>
+                                        </Grid.ColumnDefinitions>
+                                        <TextBlock x:Name="txtWifiLocationNotice" Grid.Column="0" Text="Windows location access is off, so Windows won't list nearby WiFi networks or the connected network name." FontSize="12" Foreground="{DynamicResource TextPrimaryBrush}" TextWrapping="Wrap" VerticalAlignment="Center"/>
+                                        <Button x:Name="btnWifiLocationSettings" Grid.Column="1" Content="Open Location Settings" Style="{StaticResource ModernButton}" Margin="12,0,0,0" Padding="16,8"/>
+                                    </Grid>
+                                </Border>
 
                                 <Border Background="{DynamicResource BgSecondaryBrush}" CornerRadius="8" BorderBrush="{DynamicResource BorderBrush}" BorderThickness="1" Margin="0,0,0,20">
                                     <Grid>
@@ -7162,7 +7175,12 @@ function Update-WifiInfo {
         $wifiInfo = $null
         if ($null -ne $State) { $wifiInfo = Select-WlanInterfaceRow -Rows @($State.Interfaces) -InterfaceGuid $InterfaceGuid }
         if ($null -eq $wifiInfo) { $wifiInfo = ConvertFrom-WlanConnectionRecord -Record $null }
-        $script:txtWifiSSID.Text = $wifiInfo.SSID
+        if ($wifiInfo.LocationDenied) {
+            Show-WifiLocationNotice -Denied $true
+        } elseif ($wifiInfo.Connected) {
+            Show-WifiLocationNotice -Denied $false
+        }
+        $script:txtWifiSSID.Text = if ($wifiInfo.LocationDenied) { Get-UiString -Key "label.ssidUnavailable" -DefaultValue "SSID unavailable" } else { $wifiInfo.SSID }
         $script:txtWifiSignal.Text = $wifiInfo.Signal
         $script:txtWifiChannel.Text = $wifiInfo.Channel
         $script:txtWifiBand.Text = $wifiInfo.Band
@@ -7436,6 +7454,25 @@ function Get-AdapterNameByInterfaceGuid {
     return $null
 }
 
+function Open-LocationPrivacySettings {
+    try {
+        Start-Process "ms-settings:privacy-location"
+        Write-OperationLog -Action "Open location settings" -Result "Succeeded"
+    } catch {
+        Write-OperationLog -Action "Open location settings" -Result "Failed" -Detail $_.Exception.Message
+        Update-Status ((Get-UiString -Key "status.locationSettingsFailed" -DefaultValue "Couldn't open Windows location settings: {0}") -f $_.Exception.Message) -Type Error
+    }
+}
+
+function Show-WifiLocationNotice {
+    # A scan always knows. A connection only knows when it's connected, so anything else leaves the notice as it was.
+    param([object]$Denied)
+
+    if ($null -ne $Denied) { $script:WifiLocationDenied = [bool]$Denied }
+    if ($null -eq $script:pnlWifiLocationNotice) { return }
+    $script:pnlWifiLocationNotice.Visibility = if ($script:WifiLocationDenied) { "Visible" } else { "Collapsed" }
+}
+
 function Get-WlanScanMessage {
     param($Scan)
 
@@ -7461,6 +7498,7 @@ function Complete-WifiNetworkScan {
     $scan = @($Result)[0]
     if (-not $ErrorMessage -and $scan.Success) {
         $converted = ConvertFrom-WlanScanResult -Result $scan.Result
+        Show-WifiLocationNotice -Denied $converted.LocationDenied
         $interfaceName = Get-AdapterNameByInterfaceGuid -InterfaceGuid $converted.InterfaceGuid
         Show-WifiNetworkList -Networks $converted.Networks -InterfaceName $interfaceName -Message (Get-WlanScanMessage -Scan $converted)
     } else {
@@ -13830,15 +13868,18 @@ function Get-CurrentNetworkSignature {
     }
 
     $ssid = ""
+    $ssidUnavailable = $false
     if ((Get-AdapterConnectionKind -Adapter $activeAdapter) -eq "WiFi") {
         $wlanState = Get-CachedWlanInterfaceState
         $wifiRow = if ($null -ne $wlanState) { Select-WlanInterfaceRow -Rows @($wlanState.Interfaces) -InterfaceGuid ([string]$activeAdapter.InterfaceGuid) } else { $null }
         if ($wifiRow -and $wifiRow.Connected -and $wifiRow.SSID -ne "--") { $ssid = [string]$wifiRow.SSID }
+        $ssidUnavailable = [bool]($wifiRow -and $wifiRow.LocationDenied)
     }
 
     return [pscustomobject]@{
         Adapter = $activeAdapter
         SSID = $ssid
+        SsidUnavailable = $ssidUnavailable
         Gateway = $gatewayIp
         GatewayMac = $gatewayMac
     }
@@ -14046,6 +14087,10 @@ function Format-AutoApplyInspectorLine {
         if (-not [string]::IsNullOrWhiteSpace($matchSsid)) { $ruleParts += "SSID=$matchSsid" }
         if (-not [string]::IsNullOrWhiteSpace($matchGateway)) { $ruleParts += "GW=$matchGateway" }
         $ruleText = if ($ruleParts.Count -gt 0) { $ruleParts -join ", " } else { "No match rules" }
+        if (-not [string]::IsNullOrWhiteSpace($matchSsid) -and [bool]$Signature.SsidUnavailable) {
+            $unavailable = Get-UiString -Key "message.inspectorSsidUnavailable" -DefaultValue "SSID unavailable because Windows location access is off."
+            return [pscustomobject]@{ Name = $name; Status = "SsidUnavailable"; Reason = "$unavailable Rules: $ruleText" }
+        }
         return [pscustomobject]@{ Name = $name; Status = "NoMatch"; Reason = "Rules: $ruleText" }
     }
 
@@ -14072,7 +14117,11 @@ function Format-AutoApplyInspectorReport {
 
     if ($null -ne $Signature) {
         $sigParts = @()
-        if ($Signature.SSID) { $sigParts += "SSID: $($Signature.SSID)" }
+        if ($Signature.SSID) {
+            $sigParts += "SSID: $($Signature.SSID)"
+        } elseif ([bool]$Signature.SsidUnavailable) {
+            $sigParts += "SSID: " + (Get-UiString -Key "label.ssidUnavailable" -DefaultValue "SSID unavailable")
+        }
         if ($Signature.Gateway) { $sigParts += "GW: $($Signature.Gateway)" }
         if ($Signature.GatewayMac) { $sigParts += "GW MAC: $($Signature.GatewayMac)" }
         $parts += "Network: " + ($sigParts -join " | ")
@@ -14103,6 +14152,7 @@ function Format-AutoApplyInspectorReport {
             "Active"    { "[ACTIVE]" }
             "Matched"   { "[MATCH]" }
             "NoMatch"   { "[--]" }
+            "SsidUnavailable" { "[N/A]" }
             "Disabled"  { "[OFF]" }
             "NoNetwork" { "[--]" }
             default     { "[--]" }
@@ -18178,6 +18228,7 @@ $btnApplyNextDnsEndpoints.Add_Click({ Invoke-ApplyNextDnsEndpoint })
 $btnWifiRefresh.Add_Click({ Invoke-WifiNetworkScan })
 $btnWifiConnect.Add_Click({ Invoke-WifiConnect })
 $btnWifiDisconnect.Add_Click({ Invoke-WifiDisconnect })
+$btnWifiLocationSettings.Add_Click({ Open-LocationPrivacySettings })
 $btnNewProfile.Add_Click({
     $script:txtProfileName.Text = "New Profile"
     $script:txtProfileDesc.Text = ""
