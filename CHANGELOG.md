@@ -55,6 +55,10 @@ All notable changes to NetForge will be documented in this file.
 - Added: NetForge keeps the newest 5 packet captures and deletes older ones when a new capture starts. You can change the number, see how much space they take and open the folder.
 - Security: NetForge checks the SHA256 of its bundled QR libraries before loading them and refuses a file that doesn't match.
 - Changed: The bundled QR code library is now QRCoder 1.10.0 from its new home. QR codes made by earlier versions still import.
+- Fixed: Applying a profile with mapped drives no longer disconnects every drive it doesn't list. A new "Disconnect other drives" box does that when you want it, and the profile preview shows which drives it would drop.
+- Fixed: Share paths with spaces, like \\server\My Share, are accepted in profile drive lists.
+- Fixed: Drives a profile maps show up in the signed-in user's Explorer. NetForge used to map them in its elevated session, where Explorer can't see them.
+- Added: With Windows Administrator Protection on, NetForge finds your own settings and profiles, sends proxy and drive changes to your account instead of the hidden admin account, and says so once at startup. When a technician elevates with a different admin account, proxy and drive changes also go to the signed-in user.
 
 ## [v1.58.1] - 2026-09-28
 

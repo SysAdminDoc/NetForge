@@ -4238,6 +4238,7 @@ Describe 'Mapped drive external server guard' {
             'Get-MappedDriveState',
             'Get-ExternalMappedDriveServerList',
             'Write-OperationLog',
+            'Invoke-NetUse',
             'Set-MappedDriveState'
         )
 
@@ -4344,5 +4345,60 @@ Describe 'Bundled library hash check' {
             $bitmap.Dispose()
             $stream.Dispose()
         }
+    }
+}
+
+Describe 'Mapped drives for the signed-in user' {
+    BeforeAll {
+        Import-NetForgeFunction -Name @(
+            'Get-ProfileProperty',
+            'ConvertTo-ProfileBoolean',
+            'ConvertFrom-MappedDriveText',
+            'Normalize-MappedDriveList',
+            'Get-MappedDriveState',
+            'Get-ExternalMappedDriveServerList',
+            'Write-OperationLog',
+            'Invoke-NetUse',
+            'Set-MappedDriveState',
+            'Resolve-UserContext'
+        )
+    }
+
+    BeforeEach {
+        Mock Get-MappedDriveState { @([pscustomobject]@{ DriveLetter = 'Y'; RemotePath = '\\fileserver\other'; Persistent = $true }) }
+        Mock Get-ExternalMappedDriveServerList { @() }
+        Mock Invoke-NetUse { 0 }
+    }
+
+    It 'accepts share names with spaces' {
+        $drives = @(ConvertFrom-MappedDriveText -Text "Z: \\server\My Share`r`nX: `"\\server\Team Files`"")
+
+        $drives[0].RemotePath | Should -Be '\\server\My Share'
+        $drives[1].RemotePath | Should -Be '\\server\Team Files'
+    }
+
+    It 'leaves drives the profile does not name alone unless asked to disconnect them' {
+        $target = @([pscustomobject]@{ DriveLetter = 'Z'; RemotePath = '\\fileserver\share'; Persistent = $true })
+
+        Set-MappedDriveState -MappedDrives $target
+        Should -Invoke Invoke-NetUse -Times 0 -Exactly -ParameterFilter { $ArgumentList[0] -eq 'Y:' }
+        Should -Invoke Invoke-NetUse -Times 1 -Exactly -ParameterFilter { $ArgumentList[0] -eq 'Z:' -and $ArgumentList[1] -eq '\\fileserver\share' }
+
+        Set-MappedDriveState -MappedDrives $target -DisconnectOthers
+        Should -Invoke Invoke-NetUse -Times 1 -Exactly -ParameterFilter { $ArgumentList[0] -eq 'Y:' -and $ArgumentList[1] -eq '/delete' }
+    }
+
+    It 'sends proxy and drive changes to the signed-in user and moves settings only under Administrator Protection' {
+        $same = Resolve-UserContext -ProcessSid 'S-1-5-21-1-1001' -SignedInSid 'S-1-5-21-1-1001' -AdminApprovalModeType 1
+        $same.RegistryRoot | Should -Be 'HKCU:'
+        $same.ConfigRoot | Should -Be ''
+
+        $technician = Resolve-UserContext -ProcessSid 'S-1-5-21-1-2002' -SignedInSid 'S-1-5-21-1-1001' -AdminApprovalModeType 1 -SignedInAppData 'C:\Users\pat\AppData\Roaming'
+        $technician.RegistryRoot | Should -Be 'Registry::HKEY_USERS\S-1-5-21-1-1001'
+        $technician.ConfigRoot | Should -Be ''
+
+        $protected = Resolve-UserContext -ProcessSid 'S-1-5-21-1-3003' -SignedInSid 'S-1-5-21-1-1001' -AdminApprovalModeType 2 -SignedInAppData 'C:\Users\pat\AppData\Roaming'
+        $protected.AdminProtection | Should -BeTrue
+        $protected.ConfigRoot | Should -Be 'C:\Users\pat\AppData\Roaming'
     }
 }

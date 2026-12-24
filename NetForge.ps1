@@ -92,7 +92,70 @@ Add-Type -AssemblyName System.Drawing
 # ============================================================================
 $script:AppName = "NetForge"
 $script:AppVersion = "1.58.1"
-$script:ConfigPath = Join-Path $env:APPDATA "NetForge"
+function Get-SignedInUserSid {
+    # The user who owns Explorer in this session. Empty when there is none (a scheduled task, for example).
+    try {
+        $sessionId = [System.Diagnostics.Process]::GetCurrentProcess().SessionId
+        $explorer = Get-CimInstance -ClassName Win32_Process -Filter "Name='explorer.exe' AND SessionId=$sessionId" -ErrorAction Stop | Select-Object -First 1
+        if ($null -eq $explorer) { return "" }
+        $owner = Invoke-CimMethod -InputObject $explorer -MethodName GetOwnerSid -ErrorAction Stop
+        if ([int]$owner.ReturnValue -eq 0) { return [string]$owner.Sid }
+        return ""
+    } catch {
+        return ""
+    }
+}
+
+function Resolve-UserContext {
+    param(
+        [string]$ProcessSid,
+        [string]$SignedInSid,
+        $AdminApprovalModeType,
+        [string]$SignedInAppData = ""
+    )
+
+    $found = -not [string]::IsNullOrWhiteSpace($SignedInSid)
+    $separate = $found -and ($SignedInSid -ne $ProcessSid)
+    # TypeOfAdminApprovalMode 2 is Administrator Protection: elevated work runs under a hidden admin account.
+    $adminProtection = $separate -and ([string]$AdminApprovalModeType -eq "2")
+
+    return [pscustomobject]@{
+        ProcessSid = $ProcessSid
+        SignedInSid = if ($found) { $SignedInSid } else { $ProcessSid }
+        SignedInUserFound = $found
+        SeparateAdminAccount = $separate
+        AdminProtection = $adminProtection
+        RegistryRoot = if ($separate) { "Registry::HKEY_USERS\$SignedInSid" } else { "HKCU:" }
+        ConfigRoot = if ($adminProtection -and -not [string]::IsNullOrWhiteSpace($SignedInAppData)) { $SignedInAppData } else { "" }
+    }
+}
+
+function Get-UserContext {
+    $processSid = [System.Security.Principal.WindowsIdentity]::GetCurrent().User.Value
+    $signedInSid = Get-SignedInUserSid
+    $mode = (Get-ItemProperty -LiteralPath "HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Policies\System" -Name TypeOfAdminApprovalMode -ErrorAction SilentlyContinue).TypeOfAdminApprovalMode
+    $appData = ""
+    if ($signedInSid -and $signedInSid -ne $processSid) {
+        $appData = [string](Get-ItemProperty -LiteralPath "Registry::HKEY_USERS\$signedInSid\Software\Microsoft\Windows\CurrentVersion\Explorer\Shell Folders" -Name AppData -ErrorAction SilentlyContinue).AppData
+    }
+    return Resolve-UserContext -ProcessSid $processSid -SignedInSid $signedInSid -AdminApprovalModeType $mode -SignedInAppData $appData
+}
+
+function Get-UserContextNotice {
+    param($Context, [string]$ConfigPath)
+
+    if ($null -eq $Context -or -not $Context.SeparateAdminAccount) { return "" }
+    if ($Context.AdminProtection -and $Context.ConfigRoot) {
+        return "Administrator Protection is on, so NetForge runs under a separate admin account. It's using your settings and profiles in $ConfigPath, and proxy and drive changes go to your account."
+    }
+    if ($Context.AdminProtection) {
+        return "Administrator Protection is on, so NetForge runs under a separate admin account and couldn't find your settings folder. It's using $ConfigPath, so profiles you saved before won't show until you copy them there."
+    }
+    return "NetForge is running as a different account than the signed-in user. Its settings and profiles are that account's, but proxy and drive changes go to the signed-in user."
+}
+
+$script:UserContext = Get-UserContext
+$script:ConfigPath = if ($script:UserContext.ConfigRoot) { Join-Path $script:UserContext.ConfigRoot "NetForge" } else { Join-Path $env:APPDATA "NetForge" }
 $script:DefaultProfilesPath = Join-Path $script:ConfigPath "Profiles"
 $script:ProfilesPath = $script:DefaultProfilesPath
 $script:LogsPath = Join-Path $script:ConfigPath "Logs"
@@ -280,6 +343,7 @@ $script:AccessibilityNames = @{
     txtProfilePrinterName = "Profile default printer name"
     chkProfileMappedDrives = "Map network drives"
     txtProfileMappedDrives = "Profile mapped drive definitions"
+    chkProfileDisconnectOtherDrives = "Disconnect mapped drives that aren't in this profile"
     btnSaveProfile = "Save profile"
     btnProfileDiff = "Preview profile differences"
     btnApplyProfile = "Apply selected profile"
@@ -368,7 +432,7 @@ $script:AccessibilityTabOrder = @(
     "rbDnsDHCP", "rbDnsPreset", "rbDnsCustom", "txtDnsSearch", "cmbDnsCategory", "lstDnsPresets", "btnApplyDns", "btnDnsBenchmark",
     "lstProfiles", "btnNewProfile", "btnDeleteProfile", "btnExportProfileQr", "btnImportProfileQr", "btnChooseProfileStore", "btnUseOneDriveProfileStore", "btnRevertProfileStore", "btnProfileStoreHealth",
     "txtProfileName", "chkProfileAutoApply", "txtProfileMatchSsid", "txtProfileGatewayMac", "btnCaptureProfileMatch",
-    "chkProfileSchedule", "txtProfileScheduleTime", "txtProfileScheduleDays", "chkProfileNetworkCategory", "cmbProfileNetworkCategory", "chkProfileProxy", "chkProfilePrinter", "chkProfileMappedDrives",
+    "chkProfileSchedule", "txtProfileScheduleTime", "txtProfileScheduleDays", "chkProfileNetworkCategory", "cmbProfileNetworkCategory", "chkProfileProxy", "chkProfilePrinter", "chkProfileMappedDrives", "chkProfileDisconnectOtherDrives",
     "btnSaveProfile", "btnProfileDiff", "btnApplyProfile", "btnRefreshAutoApply",
     "btnFlushDns", "btnRestoreNetworkState", "chkDiagnosticsPrivacyMode", "btnExportDiagnostics", "btnCheckRelease", "cmbLocaleSelector", "btnSaveLocale", "btnRefreshCapabilities", "txtRdpTarget", "txtRdpProfileName", "txtRdpAdapterName", "btnLaunchRdpProfile", "btnRevertRdpProfile",
     "txtAppRoutingProgram", "btnBrowseAppRoutingProgram", "cmbAppRoutingInterface", "btnApplyAppRouting", "btnRemoveAppRouting", "btnRefreshAppRouting", "lstAppRoutingRules",
@@ -2500,6 +2564,7 @@ function Apply-Localization {
                                                     <CheckBox x:Name="chkProfileMappedDrives" Content="Map network drives" Style="{StaticResource ModernCheckBox}" Margin="0,0,0,8"/>
                                                     <TextBlock Text="One drive per line, for example Z: \\server\share" FontSize="11" Foreground="{DynamicResource TextMutedBrush}" Margin="0,0,0,4"/>
                                                     <TextBox x:Name="txtProfileMappedDrives" Style="{StaticResource ModernTextBox}" Height="72" TextWrapping="Wrap" AcceptsReturn="True"/>
+                                                    <CheckBox x:Name="chkProfileDisconnectOtherDrives" Content="Disconnect other drives" Style="{StaticResource ModernCheckBox}" Margin="0,8,0,0"/>
                                                 </StackPanel>
                                             </StackPanel>
                                         </Border>
@@ -4138,7 +4203,7 @@ function Restore-NetworkSnapshot {
                 Set-DefaultPrinterByName -Name $plan.Environment.DefaultPrinterName
             }
             if ($null -ne $plan.Environment.MappedDrives) {
-                Set-MappedDriveState -MappedDrives $plan.Environment.MappedDrives -SkipExternalServerWarning
+                Set-MappedDriveState -MappedDrives $plan.Environment.MappedDrives -SkipExternalServerWarning -DisconnectOthers
             }
         }
 
@@ -4563,6 +4628,7 @@ function Get-ProfileApplyTarget {
         DefaultPrinterName = $defaultPrinterName
         ConfigureMappedDrives = $configureMappedDrives
         MappedDrives = [object[]]@($mappedDriveValidation.MappedDrives)
+        DisconnectOtherDrives = ($configureMappedDrives -and [bool]$ProfileData.DisconnectOtherDrives)
     }
 }
 
@@ -5069,7 +5135,7 @@ function Invoke-ProfileEnvironmentTarget {
     }
 
     if ($Target.ConfigureMappedDrives) {
-        Set-MappedDriveState -MappedDrives $Target.MappedDrives -NonInteractive:$Silent
+        Set-MappedDriveState -MappedDrives $Target.MappedDrives -NonInteractive:$Silent -DisconnectOthers:([bool]$Target.DisconnectOtherDrives)
     }
 }
 
@@ -10285,6 +10351,7 @@ function ConvertFrom-WlanProfileXmlDocument {
         DefaultPrinterName = ""
         ConfigureMappedDrives = $false
         MappedDrives = @()
+        DisconnectOtherDrives = $false
         CreatedAt = (Get-Date).ToString("o")
         UpdatedAt = (Get-Date).ToString("o")
     }
@@ -10376,7 +10443,7 @@ function ConvertTo-ShareableProfile {
         $copy.$field = if ($field -eq "MappedDrives") { @() } else { "" }
     }
     # Without those values these switches would make the profile invalid.
-    foreach ($switchName in "AutoApply", "ConfigureProxy", "ProxyEnabled", "ConfigureDefaultPrinter", "ConfigureMappedDrives") {
+    foreach ($switchName in "AutoApply", "ConfigureProxy", "ProxyEnabled", "ConfigureDefaultPrinter", "ConfigureMappedDrives", "DisconnectOtherDrives") {
         $copy.$switchName = $false
     }
     return $copy
@@ -10482,7 +10549,7 @@ function ConvertFrom-MappedDriveText {
     foreach ($line in ($Text -split "`r?`n")) {
         $trimmed = $line.Trim()
         if ([string]::IsNullOrWhiteSpace($trimmed)) { continue }
-        if ($trimmed -notmatch '^([A-Za-z]):?\s*(?:=|->)?\s*(\\\\[^\s\\]+\\[^\s]+)\s*$') {
+        if ($trimmed -notmatch '^([A-Za-z]):?\s*(?:=|->)?\s*"?(\\\\[^\s\\"]+\\[^"]+?)"?\s*$') {
             throw "Mapped drive line '$trimmed' must look like Z: \\server\share."
         }
 
@@ -10565,8 +10632,13 @@ function Normalize-MappedDriveList {
     }
 }
 
+function Get-UserInternetSettingsPath {
+    $root = if ($script:UserContext -and $script:UserContext.RegistryRoot) { [string]$script:UserContext.RegistryRoot } else { "HKCU:" }
+    return "$root\Software\Microsoft\Windows\CurrentVersion\Internet Settings"
+}
+
 function Get-SystemProxySnapshot {
-    $path = "HKCU:\Software\Microsoft\Windows\CurrentVersion\Internet Settings"
+    $path = Get-UserInternetSettingsPath
     $values = Get-ItemProperty -LiteralPath $path -ErrorAction SilentlyContinue
 
     return [pscustomobject]@{
@@ -10590,7 +10662,7 @@ function Set-SystemProxyState {
         throw "Proxy bypass list contains invalid characters."
     }
 
-    $path = "HKCU:\Software\Microsoft\Windows\CurrentVersion\Internet Settings"
+    $path = Get-UserInternetSettingsPath
     Set-ItemProperty -LiteralPath $path -Name ProxyEnable -Value ($(if ($Enabled) { 1 } else { 0 })) -ErrorAction Stop
     Set-ItemProperty -LiteralPath $path -Name ProxyServer -Value $Server -ErrorAction Stop
     Set-ItemProperty -LiteralPath $path -Name ProxyOverride -Value $Bypass -ErrorAction Stop
@@ -10657,6 +10729,19 @@ function Get-MappedDriveState {
         }
     }
 
+    $root = if ($script:UserContext -and $script:UserContext.RegistryRoot) { [string]$script:UserContext.RegistryRoot } else { "HKCU:" }
+    foreach ($key in @(Get-ChildItem -LiteralPath "$root\Network" -ErrorAction SilentlyContinue)) {
+        $letter = ([string]$key.PSChildName).Trim().ToUpperInvariant()
+        $remote = [string](Get-ItemProperty -LiteralPath $key.PSPath -Name RemotePath -ErrorAction SilentlyContinue).RemotePath
+        if ($letter -match '^[A-Z]$' -and $remote -match '^\\\\' -and -not ($drives | Where-Object { $_.DriveLetter -eq $letter })) {
+            $drives += [pscustomobject]@{
+                DriveLetter = $letter
+                RemotePath = $remote.Trim()
+                Persistent = $true
+            }
+        }
+    }
+
     return @($drives)
 }
 
@@ -10688,11 +10773,90 @@ function Get-ExternalMappedDriveServerList {
     return @($servers | Sort-Object -Unique)
 }
 
+function Get-HiddenRunnerScriptText {
+    return @'
+var shell = new ActiveXObject("WScript.Shell");
+var line = "";
+for (var i = 0; i < WScript.Arguments.length; i++) {
+    var arg = WScript.Arguments(i);
+    line += (i > 0 ? " " : "") + (/\s/.test(arg) ? "\"" + arg + "\"" : arg);
+}
+WScript.Quit(shell.Run(line, 0, true));
+'@
+}
+
+function Invoke-AsSignedInUser {
+    param(
+        [Parameter(Mandatory = $true)][string]$UserSid,
+        [Parameter(Mandatory = $true)][string]$FilePath,
+        [string[]]$ArgumentList = @(),
+        [int]$TimeoutSeconds = 60
+    )
+
+    # A one-time task in the signed-in user's own session, run through wscript so no console window opens.
+    $runnerFolder = Join-Path $env:ProgramData "NetForge"
+    if (-not (Test-Path -LiteralPath $runnerFolder)) { New-Item -ItemType Directory -Path $runnerFolder -Force | Out-Null }
+    $runner = Join-Path $runnerFolder "RunHidden.js"
+    $runnerText = Get-HiddenRunnerScriptText
+    if (-not (Test-Path -LiteralPath $runner) -or [System.IO.File]::ReadAllText($runner) -ne $runnerText) {
+        [System.IO.File]::WriteAllText($runner, $runnerText)
+    }
+
+    $parts = @(@($runner, $FilePath) + @($ArgumentList) | ForEach-Object { if ($_ -match '\s') { '"' + $_ + '"' } else { $_ } })
+    $userId = $UserSid
+    try {
+        $userId = (New-Object System.Security.Principal.SecurityIdentifier $UserSid).Translate([System.Security.Principal.NTAccount]).Value
+    } catch {
+        $userId = $UserSid
+    }
+
+    $taskName = "NetForge-User-" + [guid]::NewGuid().ToString("N")
+    $taskPath = "\NetForge\"
+    $action = New-ScheduledTaskAction -Execute (Join-Path $env:SystemRoot "System32\wscript.exe") -Argument ("//B //Nologo " + ($parts -join " "))
+    $principal = New-ScheduledTaskPrincipal -UserId $userId -LogonType Interactive -RunLevel Limited
+    $settings = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -ExecutionTimeLimit (New-TimeSpan -Seconds $TimeoutSeconds)
+    Register-ScheduledTask -TaskName $taskName -TaskPath $taskPath -Action $action -Principal $principal -Settings $settings -Force -ErrorAction Stop | Out-Null
+    try {
+        Start-ScheduledTask -TaskName $taskName -TaskPath $taskPath -ErrorAction Stop | Out-Null
+        $deadline = [DateTime]::UtcNow.AddSeconds($TimeoutSeconds)
+        while ([DateTime]::UtcNow -lt $deadline) {
+            Start-Sleep -Milliseconds 250
+            $info = Get-ScheduledTaskInfo -TaskName $taskName -TaskPath $taskPath -ErrorAction Stop
+            $result = [int64]$info.LastTaskResult
+            # 0x41301 is still running and 0x41303 is not started yet.
+            if ($result -ne 267009 -and $result -ne 267011) { return [int]$result }
+        }
+        throw "The command didn't finish within $TimeoutSeconds seconds."
+    } finally {
+        Unregister-ScheduledTask -TaskName $taskName -TaskPath $taskPath -Confirm:$false -ErrorAction SilentlyContinue
+    }
+}
+
+function Invoke-NetUse {
+    param([string[]]$ArgumentList)
+
+    $netPath = Join-Path $env:SystemRoot "System32\net.exe"
+    # An elevated process maps drives in its own logon session, which Explorer can't see, so run net use as the signed-in user.
+    if ($script:UserContext -and $script:UserContext.SignedInUserFound -and (Get-Command Register-ScheduledTask -ErrorAction SilentlyContinue)) {
+        try {
+            return (Invoke-AsSignedInUser -UserSid ([string]$script:UserContext.SignedInSid) -FilePath $netPath -ArgumentList (@("use") + @($ArgumentList)))
+        } catch {
+            Write-OperationLog -Action "Mapped drive" -Result "UserSessionFailed" -Detail $_.Exception.Message
+            $note = "Drives were mapped in the elevated session only, so Explorer may not show them until you sign in again."
+            if ($script:NetworkApplyNotes -notcontains $note) { $script:NetworkApplyNotes += $note }
+        }
+    }
+
+    & $netPath use @ArgumentList | Out-Null
+    return $LASTEXITCODE
+}
+
 function Set-MappedDriveState {
     param(
         $MappedDrives,
         [switch]$SkipExternalServerWarning,
-        [switch]$NonInteractive
+        [switch]$NonInteractive,
+        [switch]$DisconnectOthers
     )
 
     $targetValidation = Normalize-MappedDriveList -MappedDrives $MappedDrives
@@ -10726,9 +10890,11 @@ function Set-MappedDriveState {
         Write-OperationLog -Action "Mapped drive external server warning" -Result "Confirmed" -Detail "User approved $($externalServers.Count) remote SMB server(s)."
     }
 
-    foreach ($current in $currentDrives) {
-        if ($targetLetters -notcontains $current.DriveLetter) {
-            & net.exe use "$($current.DriveLetter):" /delete /y | Out-Null
+    if ($DisconnectOthers) {
+        foreach ($current in $currentDrives) {
+            if ($targetLetters -notcontains $current.DriveLetter) {
+                [void](Invoke-NetUse -ArgumentList @("$($current.DriveLetter):", "/delete", "/y"))
+            }
         }
     }
 
@@ -10736,12 +10902,12 @@ function Set-MappedDriveState {
         $existing = $currentDrives | Where-Object { $_.DriveLetter -eq $drive.DriveLetter } | Select-Object -First 1
         if ($existing -and $existing.RemotePath -ieq $drive.RemotePath) { continue }
         if ($existing -and $existing.RemotePath -ne $drive.RemotePath) {
-            & net.exe use "$($drive.DriveLetter):" /delete /y | Out-Null
+            [void](Invoke-NetUse -ArgumentList @("$($drive.DriveLetter):", "/delete", "/y"))
         }
 
         $persistentArg = if ($drive.Persistent) { "/persistent:yes" } else { "/persistent:no" }
-        & net.exe use "$($drive.DriveLetter):" $drive.RemotePath $persistentArg | Out-Null
-        if ($LASTEXITCODE -ne 0) {
+        $exitCode = Invoke-NetUse -ArgumentList @("$($drive.DriveLetter):", $drive.RemotePath, $persistentArg)
+        if ($exitCode -ne 0) {
             throw "Failed to map drive $($drive.DriveLetter): to $($drive.RemotePath)."
         }
     }
@@ -10867,6 +11033,7 @@ function Get-ProfileValidationResult {
     }
 
     $configureMappedDrives = ConvertTo-ProfileBoolean -Value (Get-ProfileProperty -ProfileData $ProfileData -Name "ConfigureMappedDrives" -DefaultValue $false) -DefaultValue $false
+    $disconnectOtherDrives = ConvertTo-ProfileBoolean -Value (Get-ProfileProperty -ProfileData $ProfileData -Name "DisconnectOtherDrives" -DefaultValue $false) -DefaultValue $false
     $mappedDriveInput = Get-ProfileProperty -ProfileData $ProfileData -Name "MappedDrives" -DefaultValue @()
     $mappedDriveValidation = Normalize-MappedDriveList -MappedDrives $mappedDriveInput
     if ($configureMappedDrives -and -not $mappedDriveValidation.IsValid) {
@@ -10919,6 +11086,7 @@ function Get-ProfileValidationResult {
         DefaultPrinterName = if ($configureDefaultPrinter) { $defaultPrinterName } else { "" }
         ConfigureMappedDrives = $configureMappedDrives
         MappedDrives = if ($configureMappedDrives) { ,([object[]]@($mappedDriveValidation.MappedDrives)) } else { ,([object[]]@()) }
+        DisconnectOtherDrives = ($configureMappedDrives -and $disconnectOtherDrives)
         CreatedAt = $createdAt
         UpdatedAt = $updatedAt
     }
@@ -12341,6 +12509,7 @@ function Load-ProfileToEditor {
     $script:txtProfilePrinterName.Text = if ($profile.DefaultPrinterName) { $profile.DefaultPrinterName } else { "" }
     $script:chkProfileMappedDrives.IsChecked = [bool]$profile.ConfigureMappedDrives
     $script:txtProfileMappedDrives.Text = ConvertTo-MappedDriveText -MappedDrives $profile.MappedDrives
+    $script:chkProfileDisconnectOtherDrives.IsChecked = [bool]$profile.DisconnectOtherDrives
 }
 
 function Save-Profile {
@@ -12378,6 +12547,7 @@ function Save-Profile {
         DefaultPrinterName = $script:txtProfilePrinterName.Text
         ConfigureMappedDrives = [bool]$script:chkProfileMappedDrives.IsChecked
         MappedDrives = $script:txtProfileMappedDrives.Text
+        DisconnectOtherDrives = [bool]$script:chkProfileDisconnectOtherDrives.IsChecked
         CreatedAt = (Get-Date).ToString("o")
         UpdatedAt = (Get-Date).ToString("o")
     }
@@ -13090,7 +13260,22 @@ function Show-ProfileDiff {
         Add-DiffLine -Label "Default Printer" -CurrentValue (Get-DefaultPrinterName) -TargetValue $script:txtProfilePrinterName.Text.Trim()
     }
     if ($script:chkProfileMappedDrives.IsChecked) {
-        Add-DiffLine -Label "Mapped Drives" -CurrentValue (ConvertTo-MappedDriveText -MappedDrives (Get-MappedDriveState)) -TargetValue $script:txtProfileMappedDrives.Text.Trim()
+        $currentDrives = @(Get-MappedDriveState)
+        $targetDriveText = $script:txtProfileMappedDrives.Text.Trim()
+        $targetLetters = @()
+        try {
+            $targetLetters = @(ConvertFrom-MappedDriveText -Text $targetDriveText | ForEach-Object { $_.DriveLetter })
+        } catch {
+            $targetLetters = @()
+        }
+        $sameLetterDrives = @($currentDrives | Where-Object { $targetLetters -contains $_.DriveLetter })
+        $otherDrives = @($currentDrives | Where-Object { $targetLetters -notcontains $_.DriveLetter })
+        Add-DiffLine -Label "Mapped Drives" -CurrentValue (ConvertTo-MappedDriveText -MappedDrives $sameLetterDrives) -TargetValue $targetDriveText
+        if ($otherDrives.Count -gt 0) {
+            $otherText = @($otherDrives | ForEach-Object { "$($_.DriveLetter):" }) -join ", "
+            $otherTarget = if ($script:chkProfileDisconnectOtherDrives.IsChecked) { "Disconnected" } else { $otherText }
+            Add-DiffLine -Label "Other Drives" -CurrentValue $otherText -TargetValue $otherTarget
+        }
     }
 
     $script:txtProfileDiffOutput.Text = $script:profileDiffLines -join "`n"
@@ -16978,6 +17163,7 @@ $btnNewProfile.Add_Click({
     $script:txtProfilePrinterName.Text = ""
     $script:chkProfileMappedDrives.IsChecked = $false
     $script:txtProfileMappedDrives.Text = ""
+    $script:chkProfileDisconnectOtherDrives.IsChecked = $false
 })
 $btnDeleteProfile.Add_Click({ Delete-Profile })
 $btnExportProfileQr.Add_Click({ Export-SelectedProfileQrCode })
@@ -17150,6 +17336,11 @@ Initialize-LocaleSelector
 Initialize-DiscordWebhookControls
 Initialize-AppRoutingControls
 Show-RestoreSnapshotButtonState
+$userContextNotice = Get-UserContextNotice -Context $script:UserContext -ConfigPath $script:ConfigPath
+if ($userContextNotice) {
+    Write-OperationLog -Action "Elevation context" -Result "SeparateAccount" -Detail $userContextNotice
+    Update-Status $userContextNotice -Type Warning
+}
 Update-ConnectionStatus
 Update-PublicIP
 Show-WifiActionState

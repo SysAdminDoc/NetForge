@@ -107,6 +107,7 @@
     "checkbox.discordWebhook": "Profile apply webhook",
     "checkbox.externalSpeedTest": "Allow external speed test downloads",
     "checkbox.mapNetworkDrives": "Map network drives",
+    "checkbox.disconnectOtherDrives": "Disconnect other drives",
     "checkbox.ipv4": "IPv4",
     "checkbox.ipv6": "IPv6",
     "checkbox.profileEnableProxy": "Enable proxy",

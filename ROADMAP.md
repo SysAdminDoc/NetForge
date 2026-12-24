@@ -86,20 +86,6 @@ From the 2026-12-23 research pass. Findings, labels and sources are in RESEARCH.
   Acceptance: Every text and background pair in every theme is at least 4.5:1. Tab shows a visible outline on each control. The metric box has a screen reader name. With Windows high contrast on, NetForge uses the system colors instead of only logging it.
   Complexity: M
 
-- [ ] P2 — Leave other mapped drives alone, and map them for the signed-in user
-  Why: Applying a drive profile disconnects every drive that isn't in it, share paths with spaces are rejected, and drives mapped by an elevated process don't appear in Explorer.
-  Evidence: `Set-MappedDriveState` (10139), `ConvertFrom-MappedDriveText` (9949); https://learn.microsoft.com/en-us/troubleshoot/windows-client/networking/mapped-drives-not-available-from-elevated-command
-  Touches: both functions, the apply preview.
-  Acceptance: Only letters named in the profile change, unless "Disconnect other drives" is on. `\\server\My Share` is accepted. A drive mapped by a profile shows in the signed-in user's Explorer.
-  Complexity: M
-
-- [ ] P2 — Detect Administrator Protection and warn about the separate profile
-  Why: When it's on, elevated apps run as a hidden account, so settings, proxy values and drives would go to the wrong user. Microsoft's security baselines turn it on from October 2026.
-  Evidence: https://learn.microsoft.com/en-us/windows/security/application-security/application-control/administrator-protection/. Needs live validation on a test machine with it switched on.
-  Touches: the startup elevation block (30-60), the config path, `Set-SystemProxyState`, `Set-MappedDriveState`.
-  Acceptance: With the feature on, NetForge finds the signed-in user's existing profiles, or shows one message that explains where they are. Proxy and drive settings either reach the signed-in user or are disabled with a reason.
-  Complexity: M
-
 - [ ] P2 — Move blocking network calls off the UI thread
   Why: The window freezes during lease renewals, resets, lookups and DNS preview checks.
   Evidence: `Invoke-DnsApplyHealthPreview` (8472) tries up to 4 servers at 900 ms each on the UI thread. `Get-CurrentNetworkSignature` (12008) pings for up to 500 ms there.
