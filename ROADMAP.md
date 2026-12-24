@@ -28,13 +28,6 @@ From the 2026-12-23 research pass. Findings, labels and sources are in RESEARCH.
   Acceptance: A rule can require a network ID, or an SSID together with a gateway MAC. With two matches the higher priority wins, and the inspector says why. The same rule doesn't apply twice within 30 seconds. Existing profiles load unchanged.
   Complexity: M
 
-- [ ] P1 — Publish a release once the P0 items are in
-  Why: The public download is v1.51.0, whose ping tools don't work, and seven minor versions have never shipped.
-  Evidence: https://github.com/SysAdminDoc/NetForge/releases
-  Touches: `version.json`, `CHANGELOG.md`, `tools/New-NetForgeReleasePackage.ps1`.
-  Acceptance: Waiting on the maintainer's go-ahead. Recommend: release right after the four P0 items, because the public build has visibly broken tools and a DNS preset that now leads to another company. The risk is shipping eight versions of change at once, so walk every tab on a clean PC first. Fallback: a v1.51.1 with only the P0 fixes that apply there.
-  Complexity: M
-
 - [ ] P1 — Support several IPv4 addresses per profile, and a static address beside DHCP
   Why: It's the most repeated request across this category, and technicians use it to reach several machine networks without switching.
   Evidence: https://github.com/KurtisLiggett/Simple-IP-Config/issues/8 (15 comments), https://github.com/BornToBeRoot/NETworkManager/issues/2264, https://superuser.com/questions/679134/add-a-static-ip-alias-to-a-dhcp-interface-on-windows-8-and-above (45,950 views), https://old.reddit.com/r/PLC/comments/10q7a2e/; `dhcpstaticipcoexistence` is documented at https://learn.microsoft.com/en-us/windows-server/administration/windows-commands/netsh-interface
@@ -113,6 +106,31 @@ From the 2026-12-23 research pass. Findings, labels and sources are in RESEARCH.
   Touches: those two, `ipconfig` release and renew, `nslookup`, `Invoke-NetworkReset`, adapter enable and disable. Depends on the P0 handler item.
   Acceptance: With unreachable DNS servers, the window can still be moved and no single UI thread block lasts over 100 ms during any of these actions.
   Complexity: L
+
+- [ ] P2 — Add current release screenshot and visual/package smoke
+  Re-tested 2026-12-24: not blocked. The runtime harness already loads made-up adapters (tests/runtime/FakeAdapter.ps1), so a screenshot can show no real names or addresses.
+  Evidence: Private-desktop WPF rendering and package smoke now work locally, but `screenshot.png` still shows v1.13.0 and README still says "Coming soon".
+  Touches: `screenshot.png`, `README.md`, `tools\Test-NetForge.ps1`.
+  Acceptance: screenshot shows current version and current tabs, README screenshot section no longer contradicts the asset, it shows only made-up adapters.
+  Complexity: M
+
+- [ ] P2 — Add rendered UI, theme, compact-mode, and accessibility smoke tests
+  Re-tested 2026-12-24: not blocked. Checks run locally, so the hosted CI part is dropped. Build the render check on the existing runtime harness.
+  Evidence: v1.58.0 was self-rendered with `RenderTargetBitmap` on the local isolated display; this machine-specific setup is not available in hosted CI.
+  Touches: `tools\Test-NetForge.ps1`, `tests\`, theme/compact/accessibility helpers.
+  Complexity: L
+
+- [ ] P2 — Route all Update-Status and Show-MessageBox strings through Get-UiString for full localization
+  Re-tested 2026-12-24: not blocked. Write the Spanish strings now; a native speaker can review them later.
+  Evidence: All Update-Status and Show-MessageBox calls use hardcoded English strings.
+  Touches: `NetForge.ps1`, `strings/en-US.json`, `strings/es-ES.json`.
+  Complexity: XL
+
+- [ ] P2 — Build source-module boundaries while preserving single-file release output
+  Re-tested 2026-12-24: not blocked. Do it last, after the other items land, with a build step that writes the same single NetForge.ps1.
+  Evidence: `NetForge.ps1` is a single file with 355+ functions.
+  Touches: new `src\` directory, `NetForge.ps1`, `tools\New-NetForgeReleasePackage.ps1`, `tools\Test-NetForge.ps1`, `tests\NetForge.Tests.ps1`.
+  Complexity: XL
 
 ### P3
 
