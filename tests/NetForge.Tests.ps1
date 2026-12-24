@@ -4402,3 +4402,52 @@ Describe 'Mapped drives for the signed-in user' {
         $protected.ConfigRoot | Should -Be 'C:\Users\pat\AppData\Roaming'
     }
 }
+
+Describe 'Theme contrast' {
+    BeforeAll {
+        Import-NetForgeFunction -Name @('Get-UiThemeCatalog', 'Get-HighContrastTheme')
+
+        function Get-Luminance([string]$Hex) {
+            $value = $Hex.TrimStart('#')
+            if ($value.Length -eq 8) { $value = $value.Substring(2) }
+            $channels = foreach ($offset in 0, 2, 4) {
+                $c = [Convert]::ToInt32($value.Substring($offset, 2), 16) / 255
+                if ($c -le 0.03928) { $c / 12.92 } else { [Math]::Pow(($c + 0.055) / 1.055, 2.4) }
+            }
+            return 0.2126 * $channels[0] + 0.7152 * $channels[1] + 0.0722 * $channels[2]
+        }
+
+        function Get-ContrastRatio([string]$Foreground, [string]$Background) {
+            $a = Get-Luminance $Foreground
+            $b = Get-Luminance $Background
+            return ([Math]::Max($a, $b) + 0.05) / ([Math]::Min($a, $b) + 0.05)
+        }
+    }
+
+    It 'keeps every text color at 4.5:1 or better on the backgrounds it is drawn on, in every theme' {
+        $failures = @()
+        foreach ($entry in (Get-UiThemeCatalog).GetEnumerator()) {
+            $theme = $entry.Value
+            foreach ($fg in 'TextPrimary', 'TextSecondary', 'TextMuted', 'AccentBlue', 'AccentGreen', 'AccentOrange', 'AccentRed') {
+                foreach ($bg in 'BgPrimary', 'BgSecondary', 'BgTertiary', 'BgStatus') {
+                    $ratio = Get-ContrastRatio $theme[$fg] $theme[$bg]
+                    if ($ratio -lt 4.5) { $failures += "$($entry.Key) $fg on $bg = $([Math]::Round($ratio, 2))" }
+                }
+            }
+            foreach ($bg in 'ButtonHover', 'SuccessButton', 'SuccessButtonHover') {
+                $ratio = Get-ContrastRatio $theme['TextPrimary'] $theme[$bg]
+                if ($ratio -lt 4.5) { $failures += "$($entry.Key) TextPrimary on $bg = $([Math]::Round($ratio, 2))" }
+            }
+        }
+
+        $failures | Should -BeNullOrEmpty
+    }
+
+    It 'gives high contrast mode a color for every theme key' {
+        Add-Type -AssemblyName PresentationFramework
+        $highContrast = Get-HighContrastTheme
+        foreach ($key in (Get-UiThemeCatalog)['GitHub Dark'].Keys) {
+            $highContrast[$key] | Should -Match '^#[0-9a-f]{6,8}$'
+        }
+    }
+}

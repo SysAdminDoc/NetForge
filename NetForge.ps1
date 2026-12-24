@@ -275,7 +275,7 @@ $script:AccessibilityNames = @{
     btnGenerateMac = "Generate random MAC address"
     btnApplyMac = "Apply MAC address override"
     btnRevertMac = "Revert MAC address override"
-    txtMetricValue = "Interface metric value"
+    txtInterfaceMetric = "Interface metric value"
     btnApplyMetric = "Apply interface metric"
     btnAutoMetric = "Restore automatic interface metric"
     btnIPv4FirstMetric = "Prefer IPv4 binding priority"
@@ -454,15 +454,15 @@ function Get-UiThemeCatalog {
             AccentBlue = "#58a6ff"
             AccentGreen = "#3fb950"
             AccentOrange = "#d29922"
-            AccentRed = "#f85149"
+            AccentRed = "#f9766f"
             AccentPurple = "#a371f7"
             TextPrimary = "#f0f6fc"
             TextSecondary = "#8b949e"
-            TextMuted = "#6e7681"
+            TextMuted = "#888f98"
             ButtonHover = "#30363d"
             ButtonPressed = "#282e36"
-            SuccessButton = "#238636"
-            SuccessButtonHover = "#2ea043"
+            SuccessButton = "#217f33"
+            SuccessButtonHover = "#1b682a"
             DangerButtonBg = "#21262d"
             DangerButtonHover = "#26f85149"
             DangerButtonPressed = "#40f85149"
@@ -482,11 +482,11 @@ function Get-UiThemeCatalog {
             AccentPurple = "#cba6f7"
             TextPrimary = "#cdd6f4"
             TextSecondary = "#bac2de"
-            TextMuted = "#6c7086"
+            TextMuted = "#9a9cac"
             ButtonHover = "#45475a"
             ButtonPressed = "#313244"
-            SuccessButton = "#3d7a50"
-            SuccessButtonHover = "#4f8f63"
+            SuccessButton = "#336643"
+            SuccessButtonHover = "#2a5437"
             DangerButtonBg = "#313244"
             DangerButtonHover = "#26f38ba8"
             DangerButtonPressed = "#40f38ba8"
@@ -499,24 +499,58 @@ function Get-UiThemeCatalog {
             BgTertiary = "#434c5e"
             BgStatus = "#242933"
             BorderColor = "#4c566a"
-            AccentBlue = "#88c0d0"
-            AccentGreen = "#a3be8c"
+            AccentBlue = "#93c6d4"
+            AccentGreen = "#adc599"
             AccentOrange = "#ebcb8b"
-            AccentRed = "#bf616a"
+            AccentRed = "#e3b9bd"
             AccentPurple = "#b48ead"
             TextPrimary = "#eceff4"
             TextSecondary = "#d8dee9"
-            TextMuted = "#aeb6c4"
+            TextMuted = "#b7beca"
             ButtonHover = "#4c566a"
             ButtonPressed = "#3b4252"
-            SuccessButton = "#5e8a65"
-            SuccessButtonHover = "#6f9a75"
+            SuccessButton = "#4e7354"
+            SuccessButtonHover = "#405e45"
             DangerButtonBg = "#3b4252"
             DangerButtonHover = "#26bf616a"
             DangerButtonPressed = "#40bf616a"
             ListItemHover = "#3b4252"
             ListItemSelected = "#2688c0d0"
         }
+    }
+}
+
+function Get-HighContrastTheme {
+    $hex = { param($color) "#{0:x2}{1:x2}{2:x2}" -f $color.R, $color.G, $color.B }
+    $window = & $hex ([System.Windows.SystemColors]::WindowColor)
+    $text = & $hex ([System.Windows.SystemColors]::WindowTextColor)
+    $highlight = & $hex ([System.Windows.SystemColors]::HighlightColor)
+    $hot = & $hex ([System.Windows.SystemColors]::HotTrackColor)
+    $tint = "#40" + $highlight.TrimStart("#")
+
+    return [ordered]@{
+        BgPrimary = $window
+        BgSecondary = $window
+        BgTertiary = $window
+        BgStatus = $window
+        BorderColor = $text
+        AccentBlue = $hot
+        AccentGreen = $text
+        AccentOrange = $highlight
+        AccentRed = $text
+        AccentPurple = $text
+        TextPrimary = $text
+        TextSecondary = $text
+        TextMuted = $text
+        ButtonHover = $tint
+        ButtonPressed = $tint
+        SuccessButton = $window
+        SuccessButtonHover = $tint
+        DangerButtonBg = $window
+        DangerButtonHover = $tint
+        DangerButtonPressed = $tint
+        ListItemHover = $tint
+        ListItemSelected = $tint
     }
 }
 
@@ -1265,15 +1299,15 @@ function Apply-Localization {
         <Color x:Key="AccentBlue">#58a6ff</Color>
         <Color x:Key="AccentGreen">#3fb950</Color>
         <Color x:Key="AccentOrange">#d29922</Color>
-        <Color x:Key="AccentRed">#f85149</Color>
+        <Color x:Key="AccentRed">#f9766f</Color>
         <Color x:Key="AccentPurple">#a371f7</Color>
         <Color x:Key="TextPrimary">#f0f6fc</Color>
         <Color x:Key="TextSecondary">#8b949e</Color>
-        <Color x:Key="TextMuted">#6e7681</Color>
+        <Color x:Key="TextMuted">#888f98</Color>
         <Color x:Key="ButtonHover">#30363d</Color>
         <Color x:Key="ButtonPressed">#282e36</Color>
-        <Color x:Key="SuccessButton">#238636</Color>
-        <Color x:Key="SuccessButtonHover">#2ea043</Color>
+        <Color x:Key="SuccessButton">#217f33</Color>
+        <Color x:Key="SuccessButtonHover">#1b682a</Color>
         <Color x:Key="DangerButtonBg">#21262d</Color>
         <Color x:Key="DangerButtonHover">#26f85149</Color>
         <Color x:Key="DangerButtonPressed">#40f85149</Color>
@@ -1304,7 +1338,34 @@ function Apply-Localization {
         <SolidColorBrush x:Key="ListItemSelectedBrush" Color="{StaticResource ListItemSelected}"/>
 
         <!-- Button Style -->
+        <!-- Keyboard focus outline shared by every control -->
+        <Style x:Key="NetForgeFocusVisual">
+            <Setter Property="Control.Template">
+                <Setter.Value>
+                    <ControlTemplate>
+                        <Rectangle Margin="-3" RadiusX="6" RadiusY="6" Stroke="{DynamicResource AccentBlueBrush}" StrokeThickness="2" SnapsToDevicePixels="True"/>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
+        <Style TargetType="Button">
+            <Setter Property="FocusVisualStyle" Value="{StaticResource NetForgeFocusVisual}"/>
+        </Style>
+        <Style TargetType="CheckBox">
+            <Setter Property="FocusVisualStyle" Value="{StaticResource NetForgeFocusVisual}"/>
+        </Style>
+        <Style TargetType="RadioButton">
+            <Setter Property="FocusVisualStyle" Value="{StaticResource NetForgeFocusVisual}"/>
+        </Style>
+        <Style TargetType="TextBox">
+            <Setter Property="FocusVisualStyle" Value="{StaticResource NetForgeFocusVisual}"/>
+        </Style>
+        <Style TargetType="Slider">
+            <Setter Property="FocusVisualStyle" Value="{StaticResource NetForgeFocusVisual}"/>
+        </Style>
+
         <Style x:Key="ModernButton" TargetType="Button">
+            <Setter Property="FocusVisualStyle" Value="{StaticResource NetForgeFocusVisual}"/>
             <Setter Property="Background" Value="{DynamicResource BgTertiaryBrush}"/>
             <Setter Property="Foreground" Value="{DynamicResource TextPrimaryBrush}"/>
             <Setter Property="BorderBrush" Value="{DynamicResource BorderBrush}"/>
@@ -1398,6 +1459,7 @@ function Apply-Localization {
 
         <!-- TextBox Style -->
         <Style x:Key="ModernTextBox" TargetType="TextBox">
+            <Setter Property="FocusVisualStyle" Value="{StaticResource NetForgeFocusVisual}"/>
             <Setter Property="Background" Value="{DynamicResource BgPrimaryBrush}"/>
             <Setter Property="Foreground" Value="{DynamicResource TextPrimaryBrush}"/>
             <Setter Property="BorderBrush" Value="{DynamicResource BorderBrush}"/>
@@ -1426,6 +1488,7 @@ function Apply-Localization {
 
         <!-- PasswordBox Style -->
         <Style x:Key="ModernPasswordBox" TargetType="PasswordBox">
+            <Setter Property="FocusVisualStyle" Value="{StaticResource NetForgeFocusVisual}"/>
             <Setter Property="Background" Value="{DynamicResource BgPrimaryBrush}"/>
             <Setter Property="Foreground" Value="{DynamicResource TextPrimaryBrush}"/>
             <Setter Property="BorderBrush" Value="{DynamicResource BorderBrush}"/>
@@ -1453,17 +1516,88 @@ function Apply-Localization {
         </Style>
 
         <!-- ComboBox Style -->
+        <ControlTemplate x:Key="NetForgeComboBoxToggle" TargetType="ToggleButton">
+            <Border x:Name="toggleBorder" Background="{DynamicResource BgPrimaryBrush}" BorderBrush="{DynamicResource BorderBrush}" BorderThickness="1" CornerRadius="6">
+                <Path HorizontalAlignment="Right" VerticalAlignment="Center" Margin="0,0,12,0" Data="M 0 0 L 4 4 L 8 0 Z" Fill="{DynamicResource TextSecondaryBrush}"/>
+            </Border>
+            <ControlTemplate.Triggers>
+                <Trigger Property="IsMouseOver" Value="True">
+                    <Setter TargetName="toggleBorder" Property="BorderBrush" Value="{DynamicResource AccentBlueBrush}"/>
+                </Trigger>
+                <Trigger Property="IsChecked" Value="True">
+                    <Setter TargetName="toggleBorder" Property="BorderBrush" Value="{DynamicResource AccentBlueBrush}"/>
+                </Trigger>
+            </ControlTemplate.Triggers>
+        </ControlTemplate>
+
         <Style x:Key="ModernComboBox" TargetType="ComboBox">
+            <Setter Property="FocusVisualStyle" Value="{StaticResource NetForgeFocusVisual}"/>
             <Setter Property="Background" Value="{DynamicResource BgPrimaryBrush}"/>
             <Setter Property="Foreground" Value="{DynamicResource TextPrimaryBrush}"/>
             <Setter Property="BorderBrush" Value="{DynamicResource BorderBrush}"/>
             <Setter Property="BorderThickness" Value="1"/>
             <Setter Property="Padding" Value="12,10"/>
             <Setter Property="FontSize" Value="13"/>
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="ComboBox">
+                        <Grid>
+                            <ToggleButton x:Name="toggle" Template="{StaticResource NetForgeComboBoxToggle}" Focusable="False" ClickMode="Press"
+                                          IsChecked="{Binding IsDropDownOpen, Mode=TwoWay, RelativeSource={RelativeSource TemplatedParent}}"/>
+                            <ContentPresenter x:Name="contentSite" IsHitTestVisible="False" Margin="{TemplateBinding Padding}" VerticalAlignment="Center" HorizontalAlignment="Left"
+                                              Content="{TemplateBinding SelectionBoxItem}" ContentTemplate="{TemplateBinding SelectionBoxItemTemplate}"
+                                              ContentTemplateSelector="{TemplateBinding ItemTemplateSelector}"/>
+                            <TextBox x:Name="PART_EditableTextBox" Visibility="Hidden" IsReadOnly="{TemplateBinding IsReadOnly}" Margin="{TemplateBinding Padding}"
+                                     VerticalAlignment="Center" Background="Transparent" BorderThickness="0" Foreground="{TemplateBinding Foreground}"
+                                     CaretBrush="{DynamicResource TextPrimaryBrush}" FocusVisualStyle="{x:Null}"/>
+                            <Popup x:Name="PART_Popup" Placement="Bottom" IsOpen="{TemplateBinding IsDropDownOpen}" AllowsTransparency="True" Focusable="False" PopupAnimation="Fade">
+                                <Border Background="{DynamicResource BgSecondaryBrush}" BorderBrush="{DynamicResource BorderBrush}" BorderThickness="1" CornerRadius="6" Padding="4"
+                                        MinWidth="{Binding ActualWidth, RelativeSource={RelativeSource TemplatedParent}}" MaxHeight="{TemplateBinding MaxDropDownHeight}">
+                                    <ScrollViewer SnapsToDevicePixels="True">
+                                        <StackPanel IsItemsHost="True" KeyboardNavigation.DirectionalNavigation="Contained"/>
+                                    </ScrollViewer>
+                                </Border>
+                            </Popup>
+                        </Grid>
+                        <ControlTemplate.Triggers>
+                            <Trigger Property="IsEditable" Value="True">
+                                <Setter TargetName="PART_EditableTextBox" Property="Visibility" Value="Visible"/>
+                                <Setter TargetName="contentSite" Property="Visibility" Value="Hidden"/>
+                            </Trigger>
+                            <Trigger Property="IsEnabled" Value="False">
+                                <Setter Property="Opacity" Value="0.5"/>
+                            </Trigger>
+                        </ControlTemplate.Triggers>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
+
+        <Style TargetType="ComboBoxItem">
+            <Setter Property="Foreground" Value="{DynamicResource TextPrimaryBrush}"/>
+            <Setter Property="Padding" Value="10,6"/>
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="ComboBoxItem">
+                        <Border x:Name="itemBorder" Background="Transparent" Padding="{TemplateBinding Padding}" CornerRadius="4">
+                            <ContentPresenter/>
+                        </Border>
+                        <ControlTemplate.Triggers>
+                            <Trigger Property="IsHighlighted" Value="True">
+                                <Setter TargetName="itemBorder" Property="Background" Value="{DynamicResource ButtonHoverBrush}"/>
+                            </Trigger>
+                            <Trigger Property="IsSelected" Value="True">
+                                <Setter TargetName="itemBorder" Property="Background" Value="{DynamicResource ListItemSelectedBrush}"/>
+                            </Trigger>
+                        </ControlTemplate.Triggers>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
         </Style>
 
         <!-- ListBox Style -->
         <Style x:Key="ModernListBox" TargetType="ListBox">
+            <Setter Property="FocusVisualStyle" Value="{StaticResource NetForgeFocusVisual}"/>
             <Setter Property="Background" Value="{DynamicResource BgPrimaryBrush}"/>
             <Setter Property="Foreground" Value="{DynamicResource TextPrimaryBrush}"/>
             <Setter Property="BorderBrush" Value="{DynamicResource BorderBrush}"/>
@@ -1472,6 +1606,7 @@ function Apply-Localization {
 
         <!-- ListBoxItem Style -->
         <Style TargetType="ListBoxItem">
+            <Setter Property="FocusVisualStyle" Value="{StaticResource NetForgeFocusVisual}"/>
             <Setter Property="Background" Value="Transparent"/>
             <Setter Property="Foreground" Value="{DynamicResource TextPrimaryBrush}"/>
             <Setter Property="Padding" Value="12,10"/>
@@ -1501,6 +1636,7 @@ function Apply-Localization {
 
         <!-- CheckBox Style -->
         <Style x:Key="ModernCheckBox" TargetType="CheckBox">
+            <Setter Property="FocusVisualStyle" Value="{StaticResource NetForgeFocusVisual}"/>
             <Setter Property="Foreground" Value="{DynamicResource TextPrimaryBrush}"/>
             <Setter Property="FontSize" Value="13"/>
             <Setter Property="Template">
@@ -1510,8 +1646,8 @@ function Apply-Localization {
                             <Border x:Name="checkBorder" Width="18" Height="18" CornerRadius="4"
                                     BorderBrush="{DynamicResource BorderBrush}" BorderThickness="1"
                                     Background="{DynamicResource BgPrimaryBrush}" Margin="0,0,8,0">
-                                <TextBlock x:Name="checkMark" Text="*" FontFamily="Segoe MDL2 Assets"
-                                           FontSize="12" Foreground="{DynamicResource TextPrimaryBrush}"
+                                <TextBlock x:Name="checkMark" Text="&#xE73E;" FontFamily="Segoe MDL2 Assets"
+                                           FontSize="12" Foreground="{DynamicResource BgPrimaryBrush}"
                                            HorizontalAlignment="Center" VerticalAlignment="Center"
                                            Visibility="Collapsed"/>
                             </Border>
@@ -1534,6 +1670,7 @@ function Apply-Localization {
 
         <!-- RadioButton Style -->
         <Style x:Key="ModernRadioButton" TargetType="RadioButton">
+            <Setter Property="FocusVisualStyle" Value="{StaticResource NetForgeFocusVisual}"/>
             <Setter Property="Foreground" Value="{DynamicResource TextPrimaryBrush}"/>
             <Setter Property="FontSize" Value="13"/>
             <Setter Property="Template">
@@ -1572,6 +1709,7 @@ function Apply-Localization {
         </Style>
 
         <Style TargetType="TabItem">
+            <Setter Property="FocusVisualStyle" Value="{StaticResource NetForgeFocusVisual}"/>
             <Setter Property="Background" Value="Transparent"/>
             <Setter Property="Foreground" Value="{DynamicResource TextSecondaryBrush}"/>
             <Setter Property="Padding" Value="16,10"/>
@@ -1599,9 +1737,77 @@ function Apply-Localization {
         </Style>
 
         <!-- ScrollBar Style -->
+        <Style x:Key="NetForgeScrollThumb" TargetType="Thumb">
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="Thumb">
+                        <Border x:Name="thumbBorder" Background="{DynamicResource TextMutedBrush}" CornerRadius="4" Margin="2"/>
+                        <ControlTemplate.Triggers>
+                            <Trigger Property="IsMouseOver" Value="True">
+                                <Setter TargetName="thumbBorder" Property="Background" Value="{DynamicResource TextSecondaryBrush}"/>
+                            </Trigger>
+                        </ControlTemplate.Triggers>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
+        <Style x:Key="NetForgeScrollPage" TargetType="RepeatButton">
+            <Setter Property="Focusable" Value="False"/>
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="RepeatButton">
+                        <Border Background="Transparent"/>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
         <Style TargetType="ScrollBar">
             <Setter Property="Background" Value="Transparent"/>
             <Setter Property="Width" Value="10"/>
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="ScrollBar">
+                        <Grid Background="{TemplateBinding Background}">
+                            <Track x:Name="PART_Track" IsDirectionReversed="True">
+                                <Track.DecreaseRepeatButton>
+                                    <RepeatButton Style="{StaticResource NetForgeScrollPage}" Command="ScrollBar.PageUpCommand"/>
+                                </Track.DecreaseRepeatButton>
+                                <Track.Thumb>
+                                    <Thumb Style="{StaticResource NetForgeScrollThumb}"/>
+                                </Track.Thumb>
+                                <Track.IncreaseRepeatButton>
+                                    <RepeatButton Style="{StaticResource NetForgeScrollPage}" Command="ScrollBar.PageDownCommand"/>
+                                </Track.IncreaseRepeatButton>
+                            </Track>
+                        </Grid>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+            <Style.Triggers>
+                <Trigger Property="Orientation" Value="Horizontal">
+                    <Setter Property="Width" Value="Auto"/>
+                    <Setter Property="Height" Value="10"/>
+                    <Setter Property="Template">
+                        <Setter.Value>
+                            <ControlTemplate TargetType="ScrollBar">
+                                <Grid Background="{TemplateBinding Background}">
+                                    <Track x:Name="PART_Track" IsDirectionReversed="False">
+                                        <Track.DecreaseRepeatButton>
+                                            <RepeatButton Style="{StaticResource NetForgeScrollPage}" Command="ScrollBar.PageLeftCommand"/>
+                                        </Track.DecreaseRepeatButton>
+                                        <Track.Thumb>
+                                            <Thumb Style="{StaticResource NetForgeScrollThumb}"/>
+                                        </Track.Thumb>
+                                        <Track.IncreaseRepeatButton>
+                                            <RepeatButton Style="{StaticResource NetForgeScrollPage}" Command="ScrollBar.PageRightCommand"/>
+                                        </Track.IncreaseRepeatButton>
+                                    </Track>
+                                </Grid>
+                            </ControlTemplate>
+                        </Setter.Value>
+                    </Setter>
+                </Trigger>
+            </Style.Triggers>
         </Style>
     </Window.Resources>
 
@@ -3435,7 +3641,8 @@ function Apply-UiTheme {
     param([string]$ThemeName)
 
     $resolvedName = Resolve-UiThemeName -Name $ThemeName
-    $theme = (Get-UiThemeCatalog)[$resolvedName]
+    # Windows high contrast wins over the app theme so the user's own colors apply.
+    $theme = if ([System.Windows.SystemParameters]::HighContrast) { Get-HighContrastTheme } else { (Get-UiThemeCatalog)[$resolvedName] }
     $script:UiTheme = $resolvedName
 
     $brushMap = [ordered]@{
@@ -3681,7 +3888,7 @@ function Initialize-AccessibilityMetadata {
     }
 
     if ([System.Windows.SystemParameters]::HighContrast) {
-        Write-OperationLog -Action "Accessibility" -Result "HighContrast" -Detail "Windows high contrast mode detected; native system contrast remains active."
+        Write-OperationLog -Action "Accessibility" -Result "HighContrast" -Detail "Windows high contrast is on, so NetForge uses the system colors instead of its theme."
     }
 }
 

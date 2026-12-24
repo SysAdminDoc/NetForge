@@ -59,6 +59,12 @@ All notable changes to NetForge will be documented in this file.
 - Fixed: Share paths with spaces, like \\server\My Share, are accepted in profile drive lists.
 - Fixed: Drives a profile maps show up in the signed-in user's Explorer. NetForge used to map them in its elevated session, where Explorer can't see them.
 - Added: With Windows Administrator Protection on, NetForge finds your own settings and profiles, sends proxy and drive changes to your account instead of the hidden admin account, and says so once at startup. When a technician elevates with a different admin account, proxy and drive changes also go to the signed-in user.
+- Accessibility: Text in every theme now meets the WCAG AA contrast minimum of 4.5:1. Muted labels are easier to read, and green buttons are a shade darker so their text stands out.
+- Accessibility: Pressing Tab shows a blue outline on the focused control.
+- Fixed: Dropdowns are dark in every theme instead of white with light text, and scrollbars match the theme.
+- Fixed: Checked boxes show a check mark. They used to look empty.
+- Accessibility: With Windows high contrast on, NetForge uses your system colors instead of its own theme.
+- Accessibility: Screen readers announce a name for the interface metric box.
 
 ## [v1.58.1] - 2026-09-28
 

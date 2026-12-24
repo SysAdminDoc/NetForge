@@ -79,13 +79,6 @@ From the 2026-12-23 research pass. Findings, labels and sources are in RESEARCH.
   Acceptance: `-Live` queries every address and endpoint and lists the ones that don't answer. Quad9 shows a note about France, and OpenDNS and Cloudflare about Belgium.
   Complexity: M
 
-- [ ] P2 — Meet WCAG AA contrast and show keyboard focus
-  Why: Muted text in the GitHub Dark theme is 4.12:1 at best against a 4.5:1 minimum, and the custom button templates show no focus.
-  Evidence: Computed from the theme table (377): `#6e7681` is 4.12:1, 3.77:1 and 3.31:1 on the three backgrounds, and primary button text is 4.25:1. https://www.w3.org/WAI/WCAG22/Understanding/contrast-minimum.html, https://www.w3.org/WAI/WCAG22/Understanding/focus-visible.html
-  Touches: the theme table (377-425), button templates, `Initialize-AccessibilityMetadata` (3448), and the accessibility name `txtMetricValue` (201), which should be `txtInterfaceMetric` (1825).
-  Acceptance: Every text and background pair in every theme is at least 4.5:1. Tab shows a visible outline on each control. The metric box has a screen reader name. With Windows high contrast on, NetForge uses the system colors instead of only logging it.
-  Complexity: M
-
 - [ ] P2 — Move blocking network calls off the UI thread
   Why: The window freezes during lease renewals, resets, lookups and DNS preview checks.
   Evidence: `Invoke-DnsApplyHealthPreview` (8472) tries up to 4 servers at 900 ms each on the UI thread. `Get-CurrentNetworkSignature` (12008) pings for up to 500 ms there.
