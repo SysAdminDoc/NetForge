@@ -174,11 +174,6 @@
 
 ---
 
-## Screenshots
-
-*Coming soon*
-
----
 
 ## Requirements
 

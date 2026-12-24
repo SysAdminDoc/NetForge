@@ -340,3 +340,38 @@ Describe 'Command line' {
         @($state.Dns) | Should -Be @('10.0.0.254')
     }
 }
+
+Describe 'Rendered window in every theme' {
+    BeforeAll {
+        $runtimePath = Join-Path $PSScriptRoot 'runtime'
+        $appPath = New-AppUnderTest -RepoRoot $script:RepoRoot -WorkPath (Join-Path $TestDrive 'app-render') -DriverPath (Join-Path $runtimePath 'Render.driver.ps1') -ExtraStubPath (Join-Path $runtimePath 'Showcase.ps1')
+        $script:Run = Invoke-AppUnderTest -AppPath $appPath -LaunchMode File
+        $script:Run.ExitCode | Should -Be 0 -Because $script:Run.Console
+        $script:Render = $script:Run.Report.Render
+    }
+
+    It 'draws a full, dark window in each theme, normal and compact' {
+        @($script:Render.Renders).Count | Should -Be 6
+        foreach ($row in $script:Render.Renders) {
+            $theme, $compact, $colors, $lightShare = $row -split '\|'
+            [int]$colors | Should -BeGreaterThan 40 -Because "$theme compact=$compact should draw the whole window"
+            [double]$lightShare | Should -BeLessThan 0.05 -Because "$theme compact=$compact should have no large light areas"
+        }
+    }
+
+    It 'shrinks controls in compact mode and puts them back afterwards' {
+        $normal = @($script:Render.Sizes | Where-Object { $_ -like 'False|*' })[0] -split '\|'
+        $compact = @($script:Render.Sizes | Where-Object { $_ -like 'True|*' })[0] -split '\|'
+        $restored = @($script:Render.Sizes | Where-Object { $_ -like 'restored|*' })[0] -split '\|'
+        [double]$compact[1] | Should -BeLessThan ([double]$normal[1])
+        [double]$compact[2] | Should -BeLessThan ([double]$normal[2])
+        $restored[1] | Should -Be $normal[1]
+        $restored[2] | Should -Be $normal[2]
+    }
+
+    It 'names every control for screen readers, gives each a focus outline and a unique tab stop' {
+        @($script:Render.MissingNames) | Should -BeNullOrEmpty
+        @($script:Render.NoFocusOutline) | Should -BeNullOrEmpty
+        $script:Render.UniqueTabIndexes | Should -Be $script:Render.TabIndexCount
+    }
+}

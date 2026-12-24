@@ -3822,7 +3822,9 @@ function Apply-CompactMode {
     $window.MinHeight = if ($Enabled) { 620 } else { 700 }
 
     $scale = if ($Enabled) { 0.82 } else { 1.0 }
-    foreach ($element in Get-VisualDescendants -Root $window) {
+    # The window's content holds every scaled element; its chrome has no text or padding to scale.
+    $compactRoot = if ($window.Content -is [System.Windows.DependencyObject]) { $window.Content } else { $window }
+    foreach ($element in Get-VisualDescendants -Root $compactRoot) {
         Register-CompactOriginalMetrics -Element $element
         $key = Get-CompactMetricKey -Element $element
         $original = $script:CompactOriginalMetrics[$key]

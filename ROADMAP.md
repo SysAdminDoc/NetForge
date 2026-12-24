@@ -86,19 +86,6 @@ From the 2026-12-23 research pass. Findings, labels and sources are in RESEARCH.
   Acceptance: With unreachable DNS servers, the window can still be moved and no single UI thread block lasts over 100 ms during any of these actions.
   Complexity: L
 
-- [ ] P2 — Add current release screenshot and visual/package smoke
-  Re-tested 2026-12-24: not blocked. The runtime harness already loads made-up adapters (tests/runtime/FakeAdapter.ps1), so a screenshot can show no real names or addresses.
-  Evidence: Private-desktop WPF rendering and package smoke now work locally, but `screenshot.png` still shows v1.13.0 and README still says "Coming soon".
-  Touches: `screenshot.png`, `README.md`, `tools\Test-NetForge.ps1`.
-  Acceptance: screenshot shows current version and current tabs, README screenshot section no longer contradicts the asset, it shows only made-up adapters.
-  Complexity: M
-
-- [ ] P2 — Add rendered UI, theme, compact-mode, and accessibility smoke tests
-  Re-tested 2026-12-24: not blocked. Checks run locally, so the hosted CI part is dropped. Build the render check on the existing runtime harness.
-  Evidence: v1.58.0 was self-rendered with `RenderTargetBitmap` on the local isolated display; this machine-specific setup is not available in hosted CI.
-  Touches: `tools\Test-NetForge.ps1`, `tests\`, theme/compact/accessibility helpers.
-  Complexity: L
-
 - [ ] P2 — Route all Update-Status and Show-MessageBox strings through Get-UiString for full localization
   Re-tested 2026-12-24: not blocked. Write the Spanish strings now; a native speaker can review them later.
   Evidence: All Update-Status and Show-MessageBox calls use hardcoded English strings.
