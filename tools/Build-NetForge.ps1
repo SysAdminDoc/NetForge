@@ -94,6 +94,15 @@ $built = Get-BuiltBytes
 if (Test-Path -LiteralPath $scriptPath) { $current = [System.IO.File]::ReadAllBytes($scriptPath) }
 $same = [System.Linq.Enumerable]::SequenceEqual([byte[]]$built, [byte[]]$current)
 
+if ($Check -and -not $same) {
+    # A release package signs its copy of NetForge.ps1, which appends an Authenticode block. Compare without it.
+    $currentText = $utf8.GetString($current)
+    $unsigned = [regex]::Replace($currentText, '(\r?\n)?# SIG # Begin signature block\r?\n(# [A-Za-z0-9+/=]*\r?\n)*# SIG # End signature block\r?\n?$', '')
+    if ($unsigned.Length -ne $currentText.Length) {
+        $same = [System.Linq.Enumerable]::SequenceEqual([byte[]]$built, [byte[]]$utf8.GetBytes($unsigned))
+    }
+}
+
 if ($Check) {
     if ($same) {
         Write-Host "NetForge.ps1 matches src\."

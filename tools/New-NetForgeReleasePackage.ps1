@@ -128,6 +128,7 @@ $signatureStatus = "Skipped"
 $signerThumbprint = ""
 $packageItems = @(
     'NetForge.ps1',
+    'src',
     'README.md',
     'LICENSE',
     'icon.ico',
