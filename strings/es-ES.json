@@ -271,6 +271,7 @@
     "message.mappedDriveFormat": "Una unidad por linea, por ejemplo Z: \\\\server\\share",
     "message.checking": "Comprobando...",
     "message.nextDnsEndpointDefault": "Rellena campos DoH, DoT y DoQ desde un ID de configuración NextDNS.",
+    "message.nextDnsIdNeeded": "{0} necesita tu ID de configuración de NextDNS. Escríbelo en Endpoints de cuenta, en la pestaña DNS.",
     "message.noOverride": "Sin anulación",
     "message.pingLogPlaceholder": "Los resultados de ping apareceran aqui...",
     "message.profileDiffPlaceholder": "Use Vista previa para comparar este perfil con el adaptador seleccionado.",

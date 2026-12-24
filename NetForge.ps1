@@ -826,6 +826,7 @@ $script:DnsPresets = [ordered]@{
         Secondary = "DHCP"
         Description = "Obtain DNS server address automatically"
         Category = "Default"
+        Capabilities = @("dhcp", "default")
     }
     "Google Public DNS" = @{
         Primary = "8.8.8.8"
@@ -836,6 +837,7 @@ $script:DnsPresets = [ordered]@{
         DoTHost = "dns.google:853"
         Description = "Fast, reliable DNS by Google"
         Category = "Public"
+        Capabilities = @("ipv4", "ipv6", "doh", "dot", "public")
     }
     "Cloudflare DNS" = @{
         Primary = "1.1.1.1"
@@ -846,6 +848,7 @@ $script:DnsPresets = [ordered]@{
         DoTHost = "one.one.one.one:853"
         Description = "Privacy-focused, fastest DNS resolver"
         Category = "Public"
+        Capabilities = @("ipv4", "ipv6", "doh", "dot", "public")
     }
     "Cloudflare Malware Blocking" = @{
         Primary = "1.1.1.2"
@@ -856,6 +859,7 @@ $script:DnsPresets = [ordered]@{
         DoTHost = "security.cloudflare-dns.com:853"
         Description = "Cloudflare with malware protection"
         Category = "Security"
+        Capabilities = @("ipv4", "ipv6", "doh", "dot", "security")
     }
     "Cloudflare Family" = @{
         Primary = "1.1.1.3"
@@ -866,6 +870,7 @@ $script:DnsPresets = [ordered]@{
         DoTHost = "family.cloudflare-dns.com:853"
         Description = "Cloudflare with malware + adult content blocking"
         Category = "Family"
+        Capabilities = @("ipv4", "ipv6", "doh", "dot", "family")
     }
     "Quad9 DNS" = @{
         Primary = "9.9.9.9"
@@ -876,14 +881,18 @@ $script:DnsPresets = [ordered]@{
         DoTHost = "dns.quad9.net:853"
         Description = "Security-focused with threat blocking"
         Category = "Security"
+        Capabilities = @("ipv4", "ipv6", "doh", "dot", "security")
     }
     "Quad9 Unsecured" = @{
         Primary = "9.9.9.10"
         Secondary = "149.112.112.10"
         PrimaryV6 = "2620:fe::10"
         SecondaryV6 = "2620:fe::fe:10"
+        DoHTemplate = "https://dns10.quad9.net/dns-query"
+        DoTHost = "dns10.quad9.net:853"
         Description = "Quad9 without security filtering"
         Category = "Public"
+        Capabilities = @("ipv4", "ipv6", "doh", "dot", "public")
     }
     "OpenDNS Home" = @{
         Primary = "208.67.222.222"
@@ -892,12 +901,14 @@ $script:DnsPresets = [ordered]@{
         SecondaryV6 = "2620:119:53::53"
         Description = "Cisco's reliable DNS service"
         Category = "Public"
+        Capabilities = @("ipv4", "ipv6", "public")
     }
     "OpenDNS FamilyShield" = @{
         Primary = "208.67.222.123"
         Secondary = "208.67.220.123"
         Description = "OpenDNS with adult content blocking"
         Category = "Family"
+        Capabilities = @("ipv4", "family")
     }
     "AdGuard DNS" = @{
         Primary = "94.140.14.14"
@@ -906,72 +917,101 @@ $script:DnsPresets = [ordered]@{
         SecondaryV6 = "2a10:50c0::ad2:ff"
         DoHTemplate = "https://dns.adguard-dns.com/dns-query"
         DoTHost = "dns.adguard-dns.com:853"
+        DoQUpstream = "quic://dns.adguard-dns.com"
         Description = "Ad-blocking DNS service"
         Category = "Ad-Blocking"
+        Capabilities = @("ipv4", "ipv6", "doh", "dot", "doq", "ad-blocking")
     }
     "AdGuard Family" = @{
         Primary = "94.140.14.15"
         Secondary = "94.140.15.16"
         PrimaryV6 = "2a10:50c0::bad1:ff"
         SecondaryV6 = "2a10:50c0::bad2:ff"
+        DoHTemplate = "https://family.adguard-dns.com/dns-query"
+        DoTHost = "family.adguard-dns.com:853"
+        DoQUpstream = "quic://family.adguard-dns.com"
         Description = "AdGuard with family protection"
         Category = "Family"
+        Capabilities = @("ipv4", "ipv6", "doh", "dot", "doq", "family")
     }
     "AdGuard Non-Filtering" = @{
         Primary = "94.140.14.140"
         Secondary = "94.140.14.141"
         PrimaryV6 = "2a10:50c0::1:ff"
         SecondaryV6 = "2a10:50c0::2:ff"
+        DoHTemplate = "https://unfiltered.adguard-dns.com/dns-query"
+        DoTHost = "unfiltered.adguard-dns.com:853"
+        DoQUpstream = "quic://unfiltered.adguard-dns.com"
         Description = "AdGuard without filtering"
         Category = "Public"
+        Capabilities = @("ipv4", "ipv6", "doh", "dot", "doq", "public")
     }
     "CleanBrowsing Security" = @{
         Primary = "185.228.168.9"
         Secondary = "185.228.169.9"
         PrimaryV6 = "2a0d:2a00:1::2"
         SecondaryV6 = "2a0d:2a00:2::2"
+        DoHTemplate = "https://doh.cleanbrowsing.org/doh/security-filter/"
+        DoTHost = "security-filter-dns.cleanbrowsing.org:853"
         Description = "Blocks phishing and malware"
         Category = "Security"
+        Capabilities = @("ipv4", "ipv6", "doh", "dot", "security")
     }
     "CleanBrowsing Adult" = @{
         Primary = "185.228.168.10"
         Secondary = "185.228.169.11"
         PrimaryV6 = "2a0d:2a00:1::1"
         SecondaryV6 = "2a0d:2a00:2::1"
+        DoHTemplate = "https://doh.cleanbrowsing.org/doh/adult-filter/"
+        DoTHost = "adult-filter-dns.cleanbrowsing.org:853"
         Description = "Blocks adult content"
         Category = "Family"
+        Capabilities = @("ipv4", "ipv6", "doh", "dot", "family")
     }
     "CleanBrowsing Family" = @{
         Primary = "185.228.168.168"
         Secondary = "185.228.169.168"
         PrimaryV6 = "2a0d:2a00:1::"
         SecondaryV6 = "2a0d:2a00:2::"
+        DoHTemplate = "https://doh.cleanbrowsing.org/doh/family-filter/"
+        DoTHost = "family-filter-dns.cleanbrowsing.org:853"
         Description = "Strictest family filter"
         Category = "Family"
+        Capabilities = @("ipv4", "ipv6", "doh", "dot", "family")
     }
     "Comodo Secure DNS" = @{
         Primary = "8.26.56.26"
         Secondary = "8.20.247.20"
         Description = "Security-focused DNS"
         Category = "Security"
+        Capabilities = @("ipv4", "security")
     }
-    "Neustar UltraDNS" = @{
+    "UltraDNS Public" = @{
         Primary = "64.6.64.6"
         Secondary = "64.6.65.6"
-        Description = "Fast and reliable DNS"
+        PrimaryV6 = "2620:74:1b::1:1"
+        SecondaryV6 = "2620:74:1c::2:2"
+        Description = "Unfiltered DNS from DigiCert UltraDNS, formerly Neustar and Verisign Public DNS"
         Category = "Public"
+        Capabilities = @("ipv4", "ipv6", "public")
     }
-    "Neustar Threat Protection" = @{
+    "UltraDNS Threat Protection" = @{
         Primary = "156.154.70.2"
         Secondary = "156.154.71.2"
-        Description = "Neustar with threat blocking"
+        PrimaryV6 = "2610:a1:1018::2"
+        SecondaryV6 = "2610:a1:1019::2"
+        Description = "UltraDNS Public with malware and phishing blocking, formerly Neustar"
         Category = "Security"
+        Capabilities = @("ipv4", "ipv6", "security")
     }
-    "Neustar Family Secure" = @{
+    "UltraDNS Family Secure" = @{
         Primary = "156.154.70.3"
         Secondary = "156.154.71.3"
-        Description = "Neustar family protection"
+        PrimaryV6 = "2610:a1:1018::3"
+        SecondaryV6 = "2610:a1:1019::3"
+        Description = "UltraDNS Public with threat and adult content blocking, formerly Neustar"
         Category = "Family"
+        Capabilities = @("ipv4", "ipv6", "family")
     }
     "DNS.Watch" = @{
         Primary = "84.200.69.80"
@@ -980,23 +1020,16 @@ $script:DnsPresets = [ordered]@{
         SecondaryV6 = "2001:1608:10:25::9249:d69b"
         Description = "No logging, no censorship"
         Category = "Privacy"
-    }
-    "Verisign Public DNS" = @{
-        Primary = "64.6.64.6"
-        Secondary = "64.6.65.6"
-        PrimaryV6 = "2620:74:1b::1:1"
-        SecondaryV6 = "2620:74:1c::2:2"
-        Description = "Stable and secure DNS"
-        Category = "Public"
+        Capabilities = @("ipv4", "ipv6", "privacy")
     }
     "UncensoredDNS" = @{
-        Primary = "91.239.100.100"
-        PrimaryV6 = "2001:67c:28a4::"
+        Primary = "9"
+        PrimaryV6 = "2"
         DoHTemplate = "https://anycast.uncensoreddns.org/dns-query"
         DoTHost = "anycast.uncensoreddns.org:853"
-        Capabilities = @("encrypted-only")
         Description = "Danish uncensored DNS"
         Category = "Privacy"
+        Capabilities = @("ipv4", "ipv6", "doh", "dot", "encrypted-only", "privacy")
     }
     "Yandex DNS Basic" = @{
         Primary = "77.88.8.8"
@@ -1005,6 +1038,7 @@ $script:DnsPresets = [ordered]@{
         SecondaryV6 = "2a02:6b8:0:1::feed:0ff"
         Description = "Fast Russian DNS"
         Category = "Public"
+        Capabilities = @("ipv4", "ipv6", "public")
     }
     "Yandex DNS Safe" = @{
         Primary = "77.88.8.88"
@@ -1013,6 +1047,7 @@ $script:DnsPresets = [ordered]@{
         SecondaryV6 = "2a02:6b8:0:1::feed:bad"
         Description = "Yandex with threat protection"
         Category = "Security"
+        Capabilities = @("ipv4", "ipv6", "security")
     }
     "Yandex DNS Family" = @{
         Primary = "77.88.8.7"
@@ -1021,56 +1056,64 @@ $script:DnsPresets = [ordered]@{
         SecondaryV6 = "2a02:6b8:0:1::feed:a11"
         Description = "Yandex family filter"
         Category = "Family"
+        Capabilities = @("ipv4", "ipv6", "family")
     }
     "NextDNS" = @{
-        Primary = "45.90.28.167"
-        Secondary = "45.90.30.167"
-        PrimaryV6 = "2a07:a8c0::c4:4c6f"
-        SecondaryV6 = "2a07:a8c1::c4:4c6f"
-        Description = "Customizable cloud DNS"
+        Primary = "45.90.28.0"
+        Secondary = "45.90.30.0"
+        Account = "nextdns"
+        Description = "Customizable cloud DNS that uses your own NextDNS configuration ID"
         Category = "Privacy"
+        Capabilities = @("ipv4", "privacy")
     }
     "Control D" = @{
         Primary = "76.76.2.0"
         Secondary = "76.76.10.0"
         PrimaryV6 = "2606:1a40::"
         SecondaryV6 = "2606:1a40:1::"
+        DoHTemplate = "https://freedns.controld.com/p0"
+        DoTHost = "p0.freedns.controld.com:853"
+        DoQUpstream = "quic://p0.freedns.controld.com"
         Description = "Customizable DNS service"
         Category = "Privacy"
+        Capabilities = @("ipv4", "ipv6", "doh", "dot", "doq", "privacy")
     }
     "LibreDNS" = @{
-        Primary = "116.202.176.26"
-        PrimaryV6 = "2a01:4f8:1c0c:8274::1"
+        Primary = "1"
+        PrimaryV6 = "2"
         DoHTemplate = "https://doh.libredns.gr/dns-query"
         DoTHost = "dot.libredns.gr:853"
-        Capabilities = @("encrypted-only")
         Description = "OpenNIC DNS, no logging"
         Category = "Privacy"
+        Capabilities = @("ipv4", "ipv6", "doh", "dot", "encrypted-only", "privacy")
     }
     "Hurricane Electric" = @{
-        Primary = "74.82.42.42"
-        Secondary = "74.82.42.42"
-        PrimaryV6 = "2001:470:20::2"
+        Primary = "7"
+        PrimaryV6 = "2"
         Description = "IPv6-focused DNS"
         Category = "Public"
+        Capabilities = @("ipv4", "ipv6", "public")
     }
     "Level3 DNS" = @{
         Primary = "4.2.2.1"
         Secondary = "4.2.2.2"
         Description = "Legacy enterprise DNS"
         Category = "Public"
+        Capabilities = @("ipv4", "public")
     }
     "SafeDNS" = @{
         Primary = "195.46.39.39"
         Secondary = "195.46.39.40"
         Description = "Cloud-based filtering DNS"
         Category = "Security"
+        Capabilities = @("ipv4", "security")
     }
     "Dyn DNS" = @{
         Primary = "216.146.35.35"
         Secondary = "216.146.36.36"
         Description = "Oracle Dyn DNS service"
         Category = "Public"
+        Capabilities = @("ipv4", "public")
     }
 }
 
@@ -4689,7 +4732,8 @@ function Get-DnsPresetApplyTarget {
     param(
         [string]$PresetName,
         [object]$PresetData,
-        [bool]$IncludeIPv6 = $false
+        [bool]$IncludeIPv6 = $false,
+        [string]$AccountId = ""
     )
 
     $displayName = ([string]$PresetName).Trim()
@@ -4699,6 +4743,12 @@ function Get-DnsPresetApplyTarget {
     if ($null -eq $PresetData) {
         return Get-ApplyValidationResult -IsValid $false -Message "DNS preset '$displayName' has no data."
     }
+    $accountPreset = Resolve-AccountDnsPreset -PresetData $PresetData -AccountId $AccountId
+    if ($null -eq $accountPreset) {
+        $message = Get-UiString -Key "message.nextDnsIdNeeded" -DefaultValue "{0} needs your NextDNS configuration ID. Enter it under Account-specific endpoints on the DNS tab."
+        return Get-ApplyValidationResult -IsValid $false -Message ($message -f $displayName)
+    }
+    $PresetData = $accountPreset
 
     if ([string]$PresetData.Primary -eq "DHCP") {
         return Get-ApplyValidationResult -IsValid $true -Message "" -Data @{
@@ -4759,7 +4809,7 @@ function Get-DNSApplyTarget {
             return Get-ApplyValidationResult -IsValid $false -Message "Please select a DNS preset."
         }
 
-        return Get-DnsPresetApplyTarget -PresetName $selected.Tag.Name -PresetData $selected.Tag.Data -IncludeIPv6 ([bool]$script:chkIPv6Dns.IsChecked)
+        return Get-DnsPresetApplyTarget -PresetName $selected.Tag.Name -PresetData $selected.Tag.Data -IncludeIPv6 ([bool]$script:chkIPv6Dns.IsChecked) -AccountId (Get-NextDnsConfigIdText)
     }
 
     $primary = $script:txtDnsPrimary.Text.Trim()
@@ -8488,10 +8538,14 @@ function ConvertFrom-DnsProviderCatalog {
         $doh = ([string]$provider.DoH).Trim()
         $dot = ([string]$provider.DoT).Trim()
         $doq = ([string]$provider.DoQ).Trim()
+        $account = ([string]$provider.Account).Trim().ToLowerInvariant()
 
         if ([string]::IsNullOrWhiteSpace($name)) {
             $errors += "Provider name is required."
             continue
+        }
+        if ($account -and @('nextdns') -notcontains $account) {
+            $errors += "Provider '$name' has unknown account type '$account'."
         }
         $nameKey = $name.ToLowerInvariant()
         if ($seenNames.ContainsKey($nameKey)) {
@@ -8555,6 +8609,7 @@ function ConvertFrom-DnsProviderCatalog {
             DoHTemplate = $doh
             DoTHost = $dot
             DoQUpstream = $doq
+            Account = $account
             Description = $description
             Category = $category
             Capabilities = @($capabilities)
@@ -9218,6 +9273,14 @@ function Invoke-DnsApplyHealthPreview {
     return $lines
 }
 
+function Get-SelectedDnsPresetData {
+    $selected = $script:lstDnsPresets.SelectedItem
+    if (-not $selected) { return $null }
+    $resolved = Resolve-AccountDnsPreset -PresetData $selected.Tag.Data -AccountId (Get-NextDnsConfigIdText)
+    if ($null -eq $resolved) { return $selected.Tag.Data }
+    return $resolved
+}
+
 function Get-DohConfigurationTarget {
     $servers = @()
     $template = $script:txtDohTemplate.Text.Trim()
@@ -9226,7 +9289,7 @@ function Get-DohConfigurationTarget {
     if ($script:rbDnsPreset.IsChecked) {
         $selected = $script:lstDnsPresets.SelectedItem
         if ($selected) {
-            $preset = $selected.Tag.Data
+            $preset = Get-SelectedDnsPresetData
             $source = $selected.Tag.Name
             if ($preset.Primary -and $preset.Primary -ne "DHCP") { $servers += $preset.Primary }
             if ($preset.Secondary -and $preset.Secondary -ne "DHCP") { $servers += $preset.Secondary }
@@ -9260,7 +9323,7 @@ function Get-DotConfigurationTarget {
     if ($script:rbDnsPreset.IsChecked) {
         $selected = $script:lstDnsPresets.SelectedItem
         if ($selected) {
-            $preset = $selected.Tag.Data
+            $preset = Get-SelectedDnsPresetData
             if ([string]::IsNullOrWhiteSpace($dotHost) -and $preset.DoTHost) {
                 $dotHost = $preset.DoTHost
             }
@@ -9282,8 +9345,8 @@ function Show-DohConfiguration {
     if ($script:rbDnsPreset.IsChecked) {
         $selected = $script:lstDnsPresets.SelectedItem
         if ($selected) {
-            if ($selected.Tag.Data.DoHTemplate) {
-                $script:txtDohTemplate.Text = $selected.Tag.Data.DoHTemplate
+            if ((Get-SelectedDnsPresetData).DoHTemplate) {
+                $script:txtDohTemplate.Text = (Get-SelectedDnsPresetData).DoHTemplate
             } else {
                 $script:txtDohTemplate.Text = ""
             }
@@ -9305,8 +9368,8 @@ function Show-DotConfiguration {
     if ($script:rbDnsPreset.IsChecked) {
         $selected = $script:lstDnsPresets.SelectedItem
         if ($selected) {
-            if ($selected.Tag.Data.DoTHost) {
-                $script:txtDotHost.Text = $selected.Tag.Data.DoTHost
+            if ((Get-SelectedDnsPresetData).DoTHost) {
+                $script:txtDotHost.Text = (Get-SelectedDnsPresetData).DoTHost
             } else {
                 $script:txtDotHost.Text = ""
             }
@@ -9862,6 +9925,63 @@ function Test-NextDnsConfigId {
     return ($value -match '^[A-Za-z0-9](?:[A-Za-z0-9-]{4,62}[A-Za-z0-9])$')
 }
 
+# NextDNS setup pages build every endpoint from the configuration ID; the IPv6 pair carries the six-digit
+# hex ID in its last two groups (abc123 -> 2a07:a8c0::ab:c123 and 2a07:a8c1::ab:c123).
+function Get-NextDnsEndpoints {
+    param([string]$ConfigId)
+
+    $id = ([string]$ConfigId).Trim().ToLowerInvariant()
+    if (-not (Test-NextDnsConfigId -ConfigId $id)) { return $null }
+
+    $ipv6 = @()
+    if ($id -match '^[0-9a-f]{6}$') {
+        $suffix = "$($id.Substring(0, 2)):$($id.Substring(2))"
+        $ipv6 = @("2a07:a8c0::$suffix", "2a07:a8c1::$suffix")
+    }
+
+    return [pscustomobject]@{
+        ConfigId = $id
+        DoHTemplate = "https://dns.nextdns.io/$id"
+        DoTHost = "$id.dns.nextdns.io:853"
+        DoQUpstream = "quic://$id.dns.nextdns.io:853"
+        IPv6 = $ipv6
+    }
+}
+
+function Get-NextDnsConfigIdText {
+    if (-not $script:txtNextDnsConfigId) { return "" }
+    return ([string]$script:txtNextDnsConfigId.Text).Trim().ToLowerInvariant()
+}
+
+# A preset tied to an account (NextDNS) ships no per-user addresses; they come from the user's own ID.
+# Returns the preset with those filled in, the preset unchanged when it needs no account, or $null when the
+# ID is missing or invalid.
+function Resolve-AccountDnsPreset {
+    param(
+        $PresetData,
+        [string]$AccountId
+    )
+
+    if ($null -eq $PresetData -or [string]::IsNullOrWhiteSpace([string]$PresetData.Account)) { return $PresetData }
+    if ([string]$PresetData.Account -ne 'nextdns') { return $null }
+
+    $endpoints = Get-NextDnsEndpoints -ConfigId $AccountId
+    if ($null -eq $endpoints) { return $null }
+
+    $resolved = [ordered]@{}
+    if ($PresetData -is [System.Collections.IDictionary]) {
+        foreach ($key in @($PresetData.Keys)) { $resolved[$key] = $PresetData[$key] }
+    } else {
+        foreach ($property in $PresetData.PSObject.Properties) { $resolved[$property.Name] = $property.Value }
+    }
+    $resolved.PrimaryV6 = if ($endpoints.IPv6.Count -ge 1) { $endpoints.IPv6[0] } else { "" }
+    $resolved.SecondaryV6 = if ($endpoints.IPv6.Count -ge 2) { $endpoints.IPv6[1] } else { "" }
+    $resolved.DoHTemplate = $endpoints.DoHTemplate
+    $resolved.DoTHost = $endpoints.DoTHost
+    $resolved.DoQUpstream = $endpoints.DoQUpstream
+    return $resolved
+}
+
 function Invoke-ApplyNextDnsEndpoint {
     $configId = $script:txtNextDnsConfigId.Text.Trim().ToLowerInvariant()
 
@@ -9872,13 +9992,10 @@ function Invoke-ApplyNextDnsEndpoint {
         return
     }
 
-    $dohTemplate = "https://dns.nextdns.io/$configId"
-    $dotHost = "$configId.dns.nextdns.io:853"
-    $doqUpstream = "quic://$configId.dns.nextdns.io:853"
-
-    $script:txtDohTemplate.Text = $dohTemplate
-    $script:txtDotHost.Text = $dotHost
-    $script:txtDoqUpstream.Text = $doqUpstream
+    $endpoints = Get-NextDnsEndpoints -ConfigId $configId
+    $script:txtDohTemplate.Text = $endpoints.DoHTemplate
+    $script:txtDotHost.Text = $endpoints.DoTHost
+    $script:txtDoqUpstream.Text = $endpoints.DoQUpstream
     $script:txtNextDnsEndpointStatus.Text = "Applied NextDNS endpoints: DoH, DoT, and DoQ upstream."
     $script:txtEncryptedDnsHealthStatus.Text = "NextDNS endpoints ready for health testing."
     $script:txtDoqProxyStatus.Text = "NextDNS DoQ upstream applied. Validate dnsproxy before starting."
@@ -14686,7 +14803,7 @@ function Invoke-TrayDnsPreset {
         $includeIPv6 = $true
     }
 
-    $target = Get-DnsPresetApplyTarget -PresetName $PresetName -PresetData $PresetData -IncludeIPv6 $includeIPv6
+    $target = Get-DnsPresetApplyTarget -PresetName $PresetName -PresetData $PresetData -IncludeIPv6 $includeIPv6 -AccountId (Get-NextDnsConfigIdText)
     if (-not $target.IsValid) {
         Update-Status $target.Message -Type Error
         Show-TrayBalloon -Title "NetForge DNS" -Message $target.Message -Icon Error

@@ -38,6 +38,12 @@ foreach ($provider in $providers) {
     $issues += $entryIssues
 }
 
+. (Join-Path $PSScriptRoot 'DnsCatalogTools.ps1')
+$issues += @(Find-DnsCatalogDuplicateAddresses -Catalog $catalog)
+if ((Update-DnsPresetTableText -ScriptText $source -Catalog $catalog) -ne $source) {
+    $issues += "The DNS preset table in NetForge.ps1 differs from dns-providers.json. Run tools/Sync-DnsPresetTable.ps1."
+}
+
 $integrity = Test-DnsCatalogIntegrity -CatalogPath $catalogPath -HashPath $hashPath
 $catalogHash = $integrity.Hash
 

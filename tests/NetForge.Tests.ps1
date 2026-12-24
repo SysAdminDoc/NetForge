@@ -778,8 +778,13 @@ Describe 'DNS preset apply target helpers' {
             'Test-DohOnlyServer',
             'Get-EncryptedOnlyDnsError',
             'Get-RetiredDnsWarning',
+            'Test-NextDnsConfigId',
+            'Get-NextDnsEndpoints',
+            'Resolve-AccountDnsPreset',
+            'Get-UiString',
             'Get-DnsPresetApplyTarget'
         )
+        $script:StringResources = @{}
         function global:Get-DnsClientDohServerAddress { param([string[]]$ServerAddress) }
         $script:EncryptedPreset = [pscustomobject]@{ Primary = '192.0.2.1'; PrimaryV6 = '2001:db8::1'; Capabilities = @('ipv4', 'encrypted-only') }
     }
@@ -4493,5 +4498,61 @@ Describe 'Endpoint lookup switches' {
         $startup = $source.Substring($source.LastIndexOf('# INITIALIZATION'))
         $startup | Should -Not -Match '(?m)^Update-PublicIP\s*$'
         $source | Should -Match '\$btnShowPublicIP\.Add_Click\(\{ Update-PublicIP \}\)'
+    }
+}
+
+Describe 'DNS catalog upkeep' {
+    BeforeAll {
+        . (Join-Path $script:RepoRoot 'tools\DnsCatalogTools.ps1')
+        Import-NetForgeFunction -Name @(
+            'Test-ValidIP',
+            'Get-ApplyValidationResult',
+            'Test-DohOnlyServer',
+            'Get-EncryptedOnlyDnsError',
+            'Get-RetiredDnsWarning',
+            'Test-NextDnsConfigId',
+            'Get-NextDnsEndpoints',
+            'Resolve-AccountDnsPreset',
+            'Get-UiString',
+            'Get-DnsPresetApplyTarget'
+        )
+        $script:StringResources = @{}
+        $script:Catalog = Get-Content -Raw -LiteralPath (Join-Path $script:RepoRoot 'dns-providers.json') | ConvertFrom-Json
+    }
+
+    It 'ships no shared address, publishes the encrypted endpoints and keeps the built-in table generated from the JSON' {
+        @(Find-DnsCatalogDuplicateAddresses -Catalog $script:Catalog) | Should -BeNullOrEmpty
+
+        foreach ($name in @('Quad9 Unsecured', 'Control D', 'CleanBrowsing Security', 'CleanBrowsing Adult', 'CleanBrowsing Family')) {
+            $provider = @($script:Catalog.Providers | Where-Object { $_.Name -eq $name })[0]
+            $provider.DoH | Should -Match '^https://' -Because $name
+            $provider.DoT | Should -Match ':853$' -Because $name
+        }
+
+        $nextDns = @($script:Catalog.Providers | Where-Object { $_.Name -eq 'NextDNS' })[0]
+        $nextDns.Account | Should -Be 'nextdns'
+        @($nextDns.IPv6) | Should -BeNullOrEmpty
+
+        $source = [System.IO.File]::ReadAllText($script:NetForgePath)
+        Update-DnsPresetTableText -ScriptText $source -Catalog $script:Catalog | Should -BeExactly $source
+
+        $doubled = '{"Providers":[{"Name":"A","IPv4":["192.0.2.1","192.0.2.1"]},{"Name":"B","IPv6":["2001:db8::1"]},{"Name":"C","IPv6":["2001:DB8:0::1"]}]}' | ConvertFrom-Json
+        @(Find-DnsCatalogDuplicateAddresses -Catalog $doubled).Count | Should -Be 2
+    }
+
+    It 'builds the NextDNS preset from the user''s configuration ID and asks for one when it is missing' {
+        $preset = [ordered]@{ Primary = '45.90.28.0'; Secondary = '45.90.30.0'; Account = 'nextdns'; Capabilities = @('ipv4', 'privacy') }
+
+        $missing = Get-DnsPresetApplyTarget -PresetName 'NextDNS' -PresetData $preset -IncludeIPv6 $true
+        $missing.IsValid | Should -BeFalse
+        $missing.Message | Should -Match 'configuration ID'
+
+        $target = Get-DnsPresetApplyTarget -PresetName 'NextDNS' -PresetData $preset -IncludeIPv6 $true -AccountId 'ABC123'
+        $target.IsValid | Should -BeTrue
+        $target.Servers | Should -Be @('45.90.28.0', '45.90.30.0', '2a07:a8c0::ab:c123', '2a07:a8c1::ab:c123')
+
+        $resolved = Resolve-AccountDnsPreset -PresetData $preset -AccountId 'abc123'
+        $resolved.DoHTemplate | Should -Be 'https://dns.nextdns.io/abc123'
+        $resolved.DoTHost | Should -Be 'abc123.dns.nextdns.io:853'
     }
 }

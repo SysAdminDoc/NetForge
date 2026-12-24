@@ -8,6 +8,7 @@ param(
 $ErrorActionPreference = 'Stop'
 
 $repoRoot = Split-Path -Parent $PSScriptRoot
+. (Join-Path $PSScriptRoot 'DnsCatalogTools.ps1')
 $metadataPath = Join-Path $repoRoot 'version.json'
 if (-not (Test-Path -LiteralPath $metadataPath)) {
     throw "version.json was not found."
@@ -144,7 +145,13 @@ try {
         Copy-Item -LiteralPath $sourcePath -Destination $stagingRoot -Recurse -Force
     }
 
+    # The table built into the script is only a fallback copy of dns-providers.json, so the package always
+    # takes it from the JSON it ships with; editing the JSON alone is enough.
     $stagedScriptPath = Join-Path $stagingRoot 'NetForge.ps1'
+    $stagedCatalog = [System.IO.File]::ReadAllText((Join-Path $stagingRoot 'dns-providers.json')) | ConvertFrom-Json
+    $stagedScriptText = [System.IO.File]::ReadAllText($stagedScriptPath)
+    Write-NetForgeText -Path $stagedScriptPath -Text (Update-DnsPresetTableText -ScriptText $stagedScriptText -Catalog $stagedCatalog)
+
     if ($SkipSigning) {
         $signatureStatus = "Skipped"
     } else {
