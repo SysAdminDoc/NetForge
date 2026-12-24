@@ -1289,12 +1289,99 @@ function Resolve-SpeedTestEndpoint {
     return $fallback
 }
 
+function Get-LocalizedMessageTable {
+    # Status and dialog text is written in English in the code. en-US.json keeps those
+    # templates under text.* keys and a locale file translates them, so the display layer
+    # can swap a finished English message for the locale's wording.
+    param([hashtable]$Strings, [hashtable]$DefaultStrings)
+
+    $exact = New-Object 'System.Collections.Generic.Dictionary[string,string]'
+    $patterns = New-Object System.Collections.ArrayList
+    foreach ($key in @($DefaultStrings.Keys)) {
+        if (-not ([string]$key).StartsWith('text.')) { continue }
+        $english = [string]$DefaultStrings[$key]
+        $translated = [string]$Strings[$key]
+        if ([string]::IsNullOrEmpty($english) -or [string]::IsNullOrEmpty($translated) -or $translated -ceq $english) { continue }
+
+        if ($english -notmatch '\{\d+\}') {
+            $exact[$english.Replace('{{', '{').Replace('}}', '}')] = $translated.Replace('{{', '{').Replace('}}', '}')
+            continue
+        }
+
+        # One lazy capture per placeholder, anchored at both ends.
+        $builder = New-Object System.Text.StringBuilder
+        [void]$builder.Append('^')
+        $captured = @{}
+        $literalLength = 0
+        $position = 0
+        foreach ($token in [regex]::Matches($english, '\{\{|\}\}|\{(\d+)\}')) {
+            $literal = $english.Substring($position, $token.Index - $position)
+            [void]$builder.Append([regex]::Escape($literal))
+            $literalLength += $literal.Length
+            if ($token.Value -eq '{{') {
+                [void]$builder.Append('\{'); $literalLength++
+            } elseif ($token.Value -eq '}}') {
+                [void]$builder.Append('\}'); $literalLength++
+            } else {
+                $groupName = 'p' + $token.Groups[1].Value
+                if ($captured.ContainsKey($groupName)) {
+                    [void]$builder.Append('\k<' + $groupName + '>')
+                } else {
+                    [void]$builder.Append('(?<' + $groupName + '>.*?)')
+                    $captured[$groupName] = $true
+                }
+            }
+            $position = $token.Index + $token.Length
+        }
+        $rest = $english.Substring($position)
+        [void]$builder.Append([regex]::Escape($rest))
+        $literalLength += $rest.Length
+        [void]$builder.Append('$')
+
+        [void]$patterns.Add([pscustomobject]@{
+            Regex = New-Object System.Text.RegularExpressions.Regex($builder.ToString(), [System.Text.RegularExpressions.RegexOptions]::Singleline)
+            Translation = $translated
+            LiteralLength = $literalLength
+        })
+    }
+
+    # The template with the most fixed text wins, so "{0} failed; restore failed" beats "{0} failed".
+    $ordered = @($patterns.ToArray() | Sort-Object -Property LiteralLength -Descending)
+    return [pscustomobject]@{ Exact = $exact; Patterns = $ordered }
+}
+
+function ConvertTo-LocalizedMessage {
+    param([string]$Text, $Table = $script:LocalizedMessageTable)
+
+    if ($null -eq $Table -or [string]::IsNullOrEmpty($Text)) { return $Text }
+
+    $exactText = $null
+    if ($Table.Exact.TryGetValue($Text, [ref]$exactText)) { return $exactText }
+
+    foreach ($pattern in $Table.Patterns) {
+        $found = $pattern.Regex.Match($Text)
+        if (-not $found.Success) { continue }
+        $evaluator = [System.Text.RegularExpressions.MatchEvaluator]{
+            param($token)
+            if ($token.Value -eq '{{') { return '{' }
+            if ($token.Value -eq '}}') { return '}' }
+            $group = $found.Groups['p' + $token.Groups[1].Value]
+            if ($group.Success) { return $group.Value }
+            return $token.Value
+        }
+        return [regex]::Replace($pattern.Translation, '\{\{|\}\}|\{(\d+)\}', $evaluator)
+    }
+
+    return $Text
+}
+
 function Initialize-StringResources {
     param([string]$Locale = $script:UiLocale)
 
     $script:StringResources = @{}
     $script:DefaultStringResources = @{}
     $script:LocalizationMissingKeys = @()
+    $script:LocalizedMessageTable = $null
 
     $defaultPath = Join-Path $script:StringsPath "$($script:DefaultLocale).json"
     $defaultResult = Read-StringResourceFile -Path $defaultPath
@@ -1321,6 +1408,7 @@ function Initialize-StringResources {
             foreach ($key in $localeResult.Strings.Keys) {
                 $script:StringResources[$key] = $localeResult.Strings[$key]
             }
+            $script:LocalizedMessageTable = Get-LocalizedMessageTable -Strings $script:StringResources -DefaultStrings $script:DefaultStringResources
 
             $missingKeys = @($defaultResult.Strings.Keys | Where-Object { -not $localeResult.Strings.Contains($_) })
             $script:LocalizationMissingKeys = $missingKeys
@@ -1364,6 +1452,8 @@ function Invoke-XamlLocalization {
 
     $textToKey = @{}
     foreach ($key in $script:DefaultStringResources.Keys) {
+        # text.* entries translate status and dialog messages, never XAML labels.
+        if (([string]$key).StartsWith('text.')) { continue }
         $defaultText = [string]$script:DefaultStringResources[$key]
         if ([string]::IsNullOrEmpty($defaultText)) { continue }
         if (-not $textToKey.ContainsKey($defaultText)) {
@@ -3666,8 +3756,10 @@ function Register-CrashHandler {
 function Update-Status {
     param([string]$Message, [string]$Type = "Info")
 
+    # The log keeps the English text; the status bar shows the locale's wording.
+    $displayMessage = ConvertTo-LocalizedMessage -Text $Message
     $window.Dispatcher.Invoke([action]{
-        $script:txtStatusBar.Text = $Message
+        $script:txtStatusBar.Text = $displayMessage
         switch ($Type) {
             "Success" { $script:txtStatusBar.Foreground = $window.Resources["AccentGreenBrush"] }
             "Error"   { $script:txtStatusBar.Foreground = $window.Resources["AccentRedBrush"] }
@@ -3685,7 +3777,7 @@ function Show-MessageBox {
         [System.Windows.MessageBoxButton]$Buttons = [System.Windows.MessageBoxButton]::OK,
         [System.Windows.MessageBoxImage]$Icon = [System.Windows.MessageBoxImage]::Information
     )
-    return [System.Windows.MessageBox]::Show($Message, $Title, $Buttons, $Icon)
+    return [System.Windows.MessageBox]::Show((ConvertTo-LocalizedMessage -Text $Message), (ConvertTo-LocalizedMessage -Text $Title), $Buttons, $Icon)
 }
 
 # Runs a [PowerShell] instance in the background and hands its output to a named function on the

@@ -306,7 +306,7 @@ NetForge stores its configuration in:
 `-- settings.json      # Application settings
 ```
 
-Set `UiLocale` in `settings.json` to a shipped locale such as `en-US` or `es-ES` to change the UI language on the next launch.
+Set `UiLocale` in `settings.json` to a shipped locale such as `en-US` or `es-ES` to change the UI language on the next launch. Status bar messages and dialogs follow it too; their English templates sit under the `text.*` keys in `strings/en-US.json`, so a new locale file only has to translate those keys.
 Set `PublicIpLookupEnabled`, `DnsBenchmarkEnabled`, `ReleaseCheckEnabled`, `RdapLookupEnabled`, `ExternalSpeedTestEnabled`, `SpeedTestEndpoint`, and `DiscordWebhookEnabled` in `settings.json` or use the Diagnostics endpoint-policy panel to control external diagnostic calls and profile notifications. Discord webhook URLs are stored as current-user protected data after entry through the Diagnostics tab or legacy settings migration.
 
 ## Troubleshooting

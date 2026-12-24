@@ -972,6 +972,8 @@ Describe 'Localization resources' {
         Import-NetForgeFunction -Name @(
             'ConvertFrom-StringResourceDocument',
             'Read-StringResourceFile',
+            'Get-LocalizedMessageTable',
+            'ConvertTo-LocalizedMessage',
             'Initialize-StringResources',
             'Get-UiString'
         )
@@ -1003,6 +1005,7 @@ Describe 'Localization resources' {
         $resourceValues = @($english.strings.PSObject.Properties | ForEach-Object { [string]$_.Value })
         $ignoredPatterns = @(
             '^\{',
+            '^&#x[0-9A-Fa-f]+;$',
             '^--$',
             '^\d',
             '^v\d',
@@ -1050,6 +1053,24 @@ Describe 'Localization resources' {
         Get-UiString -Key 'app.title' -DefaultValue 'fallback' | Should -Be "NetForge - Administraci$([char]0xf3)n de red"
         Get-UiString -Key 'missing.key' -DefaultValue 'fallback' | Should -Be 'fallback'
         $script:LocalizationMissingKeys.Count | Should -Be 0
+    }
+
+    It 'shows finished status and dialog messages in the chosen language' {
+        $defaults = @{ 'text.pingComplete' = 'Ping complete'; 'text.metric' = 'Interface metric {0} applied to {1}'; 'text.failed' = '{0} failed'; 'text.rolledBack' = "{0} failed:`n{1}`n`nPrevious network state was restored."; 'button.x' = 'Ping complete' }
+        $strings = @{ 'text.pingComplete' = 'Ping completado'; 'text.metric' = 'Metrica {0} aplicada a {1}'; 'text.failed' = '{0} fallo'; 'text.rolledBack' = "{0} fallo:`n{1}`n`nSe restauro el estado anterior."; 'button.x' = 'Otro' }
+        $table = Get-LocalizedMessageTable -Strings $strings -DefaultStrings $defaults
+
+        ConvertTo-LocalizedMessage -Text 'Ping complete' -Table $table | Should -BeExactly 'Ping completado'
+        ConvertTo-LocalizedMessage -Text 'Interface metric 25 applied to Ethernet (2)' -Table $table | Should -BeExactly 'Metrica 25 aplicada a Ethernet (2)'
+        ConvertTo-LocalizedMessage -Text "Apply IP failed:`nAccess denied`n`nPrevious network state was restored." -Table $table | Should -BeExactly "Apply IP fallo:`nAccess denied`n`nSe restauro el estado anterior."
+        ConvertTo-LocalizedMessage -Text 'Something nobody translated' -Table $table | Should -BeExactly 'Something nobody translated'
+        ConvertTo-LocalizedMessage -Text 'Ping complete' -Table $null | Should -BeExactly 'Ping complete'
+
+        [void](Initialize-StringResources -Locale 'es-ES')
+        ConvertTo-LocalizedMessage -Text 'Pinging 192.168.1.1...' | Should -BeExactly 'Haciendo ping a 192.168.1.1...'
+        ConvertTo-LocalizedMessage -Text "Diagnostics export failed:`nDisk full" | Should -BeExactly "Error al exportar el diagn$([char]0xf3)stico:`nDisk full"
+        [void](Initialize-StringResources -Locale 'en-US')
+        $script:LocalizedMessageTable | Should -BeNullOrEmpty
     }
 }
 
@@ -3897,6 +3918,7 @@ Describe 'Network mutation control flow' {
             'Get-AdapterNetworkSnapshot',
             'Register-LastNetworkSnapshot',
             'Write-OperationLog',
+            'ConvertTo-LocalizedMessage',
             'Update-Status',
             'Set-AdapterStaticRoutes',
             'Restore-NetworkSnapshot',

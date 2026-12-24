@@ -75,6 +75,7 @@ All notable changes to NetForge will be documented in this file.
 - Network changes can undo themselves. Tick Revert in 60 seconds and NetForge puts the old settings back unless you click Keep changes, even if the window closes. The last 10 saved states per adapter stay on disk and can be picked in Network Tools after a restart or crash.
 - Profiles and the IP tab take extra IPv4 addresses, and a fixed address can sit beside a DHCP lease.
 - The IP tab can find a free address. It asks each address in a range who owns it over ARP, lists the ones that answered and suggests one that didn't. With no range typed it stops after five silent addresses, so it doesn't spend ten minutes walking the whole subnet.
+- With Spanish selected, status bar messages and pop-up dialogs are in Spanish too. Until now they stayed in English while the rest of the window was translated. The operation log keeps English so support can read it.
 
 ## [v1.58.1] - 2026-09-28
 
