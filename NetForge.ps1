@@ -9398,6 +9398,171 @@ function Show-DotConfiguration {
     }
 }
 
+function Get-EncryptedDnsPolicy {
+    # "Configure encrypted name resolution" (DnsClient.admx): DoHPolicy 1 prohibits encryption,
+    # DohPolicySetting/DotPolicySetting 1 blocks that protocol.
+    $values = Get-ItemProperty -Path "HKLM:\SOFTWARE\Policies\Microsoft\Windows NT\DNSClient" -ErrorAction SilentlyContinue
+    $policy = [ordered]@{ DoHPolicy = $null; DohPolicySetting = $null; DotPolicySetting = $null }
+    foreach ($name in @($policy.Keys)) {
+        if ($values -and $null -ne $values.$name) { $policy[$name] = [int]$values.$name }
+    }
+    return [pscustomobject]$policy
+}
+
+function Get-DotGlobalEnabled {
+    # The DoT switch that `netsh dns add global dot=yes` sets. Read the value instead of netsh's localized text.
+    $values = Get-ItemProperty -Path "HKLM:\SYSTEM\CurrentControlSet\Services\Dnscache\Parameters" -ErrorAction SilentlyContinue
+    if ($values -and $null -ne $values.EnableDot) { return ([int]$values.EnableDot -ne 0) }
+
+    # No value means the resolver default, which is on wherever `show global` lists a DoT line.
+    $lines = @(netsh dns show global 2>$null | Where-Object { $_ -match '\S\s*:\s*\S' })
+    return ($LASTEXITCODE -eq 0 -and $lines.Count -ge 2)
+}
+
+function Get-EncryptedDnsInterfaceFlags {
+    param(
+        [string]$InterfaceGuid,
+        [ValidateSet("DoH", "DoT")][string]$Protocol = "DoH",
+        [string[]]$Servers = @()
+    )
+
+    $flags = @{}
+    if ([string]::IsNullOrWhiteSpace($InterfaceGuid)) { return $flags }
+
+    $guid = "{" + $InterfaceGuid.Trim().Trim("{}") + "}"
+    $base = "HKLM:\SYSTEM\CurrentControlSet\Services\Dnscache\InterfaceSpecificParameters\$guid"
+    $prefix = if ($Protocol -eq "DoT") { "Dot" } else { "Doh" }
+    $flagName = "${prefix}Flags"
+
+    foreach ($server in @($Servers | Where-Object { $_ })) {
+        $family = if ($server -match ':') { "${prefix}6" } else { $prefix }
+        foreach ($settings in @("${prefix}InterfaceSettings", "${prefix}ProfileSettings")) {
+            $item = Get-ItemProperty -LiteralPath "$base\$settings\$family\$server" -ErrorAction SilentlyContinue
+            if ($item -and $null -ne $item.$flagName) {
+                $flags[$server.Trim().ToLowerInvariant()] = [long]$item.$flagName
+                break
+            }
+        }
+    }
+    return $flags
+}
+
+function Get-EncryptedDnsEntries {
+    param(
+        [ValidateSet("DoH", "DoT")][string]$Protocol = "DoH",
+        [string[]]$Servers = @(),
+        [string]$Expected = ""
+    )
+
+    if ($Protocol -eq "DoH") {
+        if (-not (Get-Command -Name Get-DnsClientDohServerAddress -ErrorAction SilentlyContinue)) { return @() }
+        return @(foreach ($server in @($Servers | Where-Object { $_ })) {
+            Get-DnsClientDohServerAddress -ServerAddress $server -ErrorAction SilentlyContinue | Select-Object -First 1
+        })
+    }
+
+    $expectedHost = ([string]$Expected -replace ':\d+$', '').Trim()
+    return @(foreach ($server in @($Servers | Where-Object { $_ })) {
+        $item = Get-ItemProperty -LiteralPath "HKLM:\SYSTEM\CurrentControlSet\Services\Dnscache\Parameters\DohWellKnownServers\$server" -ErrorAction SilentlyContinue
+        $dotHost = if ($item -and $item.DotHost) { [string]$item.DotHost } else { "" }
+        if (-not $dotHost -and $expectedHost) {
+            # The host name is data, not localized text, so finding it in the output is safe in any display language.
+            $text = netsh dns show encryption "server=$server" 2>$null | Out-String
+            if ($LASTEXITCODE -eq 0 -and $text.IndexOf($expectedHost, [System.StringComparison]::OrdinalIgnoreCase) -ge 0) {
+                $dotHost = $expectedHost
+            }
+        }
+        if ($dotHost) { [pscustomobject]@{ ServerAddress = $server; DotHost = $dotHost; AutoUpgrade = $null } }
+    })
+}
+
+function Get-EncryptedDnsServerState {
+    param(
+        [ValidateSet("DoH", "DoT")][string]$Protocol = "DoH",
+        [string[]]$Servers = @(),
+        [string]$Expected = "",
+        [object[]]$Entries = @(),
+        [string[]]$AdapterServers = @(),
+        [hashtable]$InterfaceFlags = @{},
+        $Policy = $null,
+        [bool]$GlobalDot = $true
+    )
+
+    $blocked = $false
+    if ($Policy) {
+        $settingName = if ($Protocol -eq "DoT") { "DotPolicySetting" } else { "DohPolicySetting" }
+        $blocked = ([string]$Policy.DoHPolicy -eq "1") -or ([string]$Policy.$settingName -eq "1")
+    }
+
+    $normalize = { param($value) ([string]$value).Trim().ToLowerInvariant() }
+    $hostOnly = { param($value) (([string]$value).Trim() -replace ':\d+$', '').ToLowerInvariant() }
+    $adapterSet = @($AdapterServers | Where-Object { $_ } | ForEach-Object { & $normalize $_ })
+
+    return @(foreach ($server in @($Servers | Where-Object { $_ })) {
+        $key = & $normalize $server
+        $entry = @($Entries | Where-Object { $_ -and (& $normalize $_.ServerAddress) -eq $key }) | Select-Object -First 1
+
+        $registered = $false
+        if ($entry) {
+            if ($Protocol -eq "DoT") {
+                $actual = & $hostOnly $entry.DotHost
+                $registered = [bool]$actual -and ([string]::IsNullOrWhiteSpace($Expected) -or $actual -eq (& $hostOnly $Expected))
+            } else {
+                $actual = & $normalize $entry.DohTemplate
+                $registered = [bool]$actual -and ([string]::IsNullOrWhiteSpace($Expected) -or $actual -eq (& $normalize $Expected))
+            }
+        }
+
+        $state = "NotRegistered"
+        if ($blocked) {
+            $state = "BlockedByPolicy"
+        } elseif ($registered) {
+            $state = "Registered"
+            if ($adapterSet -contains $key -and ($Protocol -eq "DoH" -or $GlobalDot)) {
+                # DohFlags/DotFlags bits 0x1 (auto template) and 0x2 (explicit template) turn encryption on for
+                # this adapter. Without a per-adapter value, the server's own auto-upgrade setting decides.
+                $inUse = if ($InterfaceFlags.ContainsKey($key)) {
+                    (([long]$InterfaceFlags[$key]) -band 0x3) -ne 0
+                } else {
+                    $entry.AutoUpgrade -eq $true
+                }
+                if ($inUse) { $state = "InUse" }
+            }
+        }
+
+        [pscustomobject]@{ Server = $server; Protocol = $Protocol; Registered = $registered; State = $state }
+    })
+}
+
+function Format-EncryptedDnsServerState {
+    param([object[]]$Rows = @())
+
+    $labels = @{
+        NotRegistered = Get-UiString -Key "dnsState.notRegistered" -DefaultValue "Not registered"
+        Registered = Get-UiString -Key "dnsState.registered" -DefaultValue "Registered"
+        InUse = Get-UiString -Key "dnsState.inUse" -DefaultValue "In use"
+        BlockedByPolicy = Get-UiString -Key "dnsState.blockedByPolicy" -DefaultValue "Blocked by policy"
+    }
+    return (@($Rows | Where-Object { $_ } | ForEach-Object { "$($_.Server) ($($labels[$_.State]))" }) -join ", ")
+}
+
+function Read-EncryptedDnsServerState {
+    param(
+        [ValidateSet("DoH", "DoT")][string]$Protocol = "DoH",
+        [string[]]$Servers = @(),
+        [string]$Expected = "",
+        $Adapter = (Get-SelectedAdapter)
+    )
+
+    $guid = if ($Adapter) { [string]$Adapter.InterfaceGuid } else { "" }
+    return Get-EncryptedDnsServerState -Protocol $Protocol -Servers $Servers -Expected $Expected `
+        -Entries (Get-EncryptedDnsEntries -Protocol $Protocol -Servers $Servers -Expected $Expected) `
+        -AdapterServers @(Get-AdapterDnsServerSummary -Adapter $Adapter) `
+        -InterfaceFlags (Get-EncryptedDnsInterfaceFlags -InterfaceGuid $guid -Protocol $Protocol -Servers $Servers) `
+        -Policy (Get-EncryptedDnsPolicy) `
+        -GlobalDot $(if ($Protocol -eq "DoT") { Get-DotGlobalEnabled } else { $true })
+}
+
 function Register-DohEncryption {
     $target = Get-DohConfigurationTarget
     if ($target.Servers.Count -eq 0) {
@@ -9415,43 +9580,25 @@ function Register-DohEncryption {
     $failures = @()
 
     Update-Status "Registering DoH encryption for $($target.Servers.Count) DNS server(s)..."
+    $adapter = Get-SelectedAdapter
 
     foreach ($server in $target.Servers) {
-        $commonArgs = @(
-            "dns", "add", "encryption",
-            "server=$server",
-            "dohtemplate=$($target.Template)",
-            "autoupgrade=$autoUpgrade",
-            "udpfallback=$udpFallback"
-        )
-
-        $output = netsh @commonArgs 2>&1 | Out-String
-        $exitCode = $LASTEXITCODE
-
-        if ($exitCode -ne 0 -or $output -match "already exists|cannot create|failed|error") {
-            $setArgs = @(
-                "dns", "set", "encryption",
-                "server=$server",
-                "dohtemplate=$($target.Template)",
-                "autoupgrade=$autoUpgrade",
-                "udpfallback=$udpFallback"
-            )
-            $output = netsh @setArgs 2>&1 | Out-String
-            $exitCode = $LASTEXITCODE
+        foreach ($verb in @("add", "set")) {
+            $output = netsh dns $verb encryption "server=$server" "dohtemplate=$($target.Template)" "autoupgrade=$autoUpgrade" "udpfallback=$udpFallback" 2>&1 | Out-String
+            # Success is what Windows now holds for the server, never netsh's localized message text.
+            $row = @(Read-EncryptedDnsServerState -Protocol DoH -Servers @($server) -Expected $target.Template -Adapter $adapter)[0]
+            if ($row.Registered) { break }
         }
-
-        if ($exitCode -ne 0 -or $output -match "failed|error") {
-            $failures += "$server`: $($output.Trim())"
-        }
+        if (-not $row.Registered) { $failures += "$server`: $($output.Trim())" }
     }
 
+    $rows = @(Read-EncryptedDnsServerState -Protocol DoH -Servers $target.Servers -Expected $target.Template -Adapter $adapter)
+    $script:txtDohStatus.Text = Format-EncryptedDnsServerState -Rows $rows
     if ($failures.Count -gt 0) {
         $message = $failures -join "`n"
-        $script:txtDohStatus.Text = "Registration failed for $($failures.Count) server(s)."
         Update-Status "DoH registration failed for $($failures.Count) server(s)" -Type Error
         Show-MessageBox -Message $message -Title "DoH Registration Failed" -Icon Error
     } else {
-        $script:txtDohStatus.Text = "Registered: $($target.Servers -join ', ')"
         Update-Status "DoH encryption registered for $($target.Servers.Count) DNS server(s)" -Type Success
     }
 }
@@ -9473,43 +9620,34 @@ function Register-DotEncryption {
     $failures = @()
 
     Update-Status "Registering DoT encryption for $($target.Servers.Count) DNS server(s)..."
+    $adapter = Get-SelectedAdapter
 
-    foreach ($server in $target.Servers) {
-        $commonArgs = @(
-            "dns", "add", "encryption",
-            "server=$server",
-            "dothost=$($target.DoTHost)",
-            "autoupgrade=$autoUpgrade",
-            "udpfallback=$udpFallback"
-        )
-
-        $output = netsh @commonArgs 2>&1 | Out-String
-        $exitCode = $LASTEXITCODE
-
-        if ($exitCode -ne 0 -or $output -match "already exists|cannot create|failed|error") {
-            $setArgs = @(
-                "dns", "set", "encryption",
-                "server=$server",
-                "dothost=$($target.DoTHost)",
-                "autoupgrade=$autoUpgrade",
-                "udpfallback=$udpFallback"
-            )
-            $output = netsh @setArgs 2>&1 | Out-String
-            $exitCode = $LASTEXITCODE
-        }
-
-        if ($exitCode -ne 0 -or $output -match "failed|error") {
-            $failures += "$server`: $($output.Trim())"
-        }
+    # Windows ignores DoT definitions until DoT is switched on globally.
+    if (-not (Get-DotGlobalEnabled)) {
+        $null = netsh dns add global dot=yes 2>&1
     }
 
+    foreach ($server in $target.Servers) {
+        foreach ($verb in @("add", "set")) {
+            $output = netsh dns $verb encryption "server=$server" "dothost=$($target.DoTHost)" "autoupgrade=$autoUpgrade" "udpfallback=$udpFallback" 2>&1 | Out-String
+            $row = @(Read-EncryptedDnsServerState -Protocol DoT -Servers @($server) -Expected $target.DoTHost -Adapter $adapter)[0]
+            if ($row.Registered) { break }
+        }
+        if (-not $row.Registered) { $failures += "$server`: $($output.Trim())" }
+    }
+
+    $rows = @(Read-EncryptedDnsServerState -Protocol DoT -Servers $target.Servers -Expected $target.DoTHost -Adapter $adapter)
+    $status = Format-EncryptedDnsServerState -Rows $rows
+    if (-not (Get-DotGlobalEnabled)) {
+        $dotOff = Get-UiString -Key "message.dotGlobalOff" -DefaultValue "DNS over TLS is still off in Windows, so these servers won't be encrypted yet."
+        $status = "$status $dotOff"
+    }
+    $script:txtDotStatus.Text = $status
     if ($failures.Count -gt 0) {
         $message = $failures -join "`n"
-        $script:txtDotStatus.Text = "Registration failed for $($failures.Count) server(s)."
         Update-Status "DoT registration failed for $($failures.Count) server(s)" -Type Error
         Show-MessageBox -Message $message -Title "DoT Registration Failed" -Icon Error
     } else {
-        $script:txtDotStatus.Text = "Registered: $($target.Servers -join ', ')"
         Update-Status "DoT encryption registered for $($target.Servers.Count) DNS server(s)" -Type Success
     }
 }

@@ -4601,3 +4601,69 @@ Describe 'DNS catalog live check and notes' {
         $presets['Google Public DNS'].Note | Should -BeNullOrEmpty
     }
 }
+
+Describe 'Encrypted DNS server state' {
+    BeforeAll {
+        Import-NetForgeFunction -Name @(
+            'Get-UiString',
+            'Get-EncryptedDnsServerState',
+            'Format-EncryptedDnsServerState',
+            'Get-EncryptedDnsEntries',
+            'Get-DotGlobalEnabled'
+        )
+        $script:StringResources = @{}
+        function global:netsh { }
+    }
+
+    AfterAll {
+        Remove-Item -Path function:global:netsh -ErrorAction SilentlyContinue
+    }
+
+    It 'reads registered, in use and blocked by policy from what Windows holds for each DoH server' {
+        $entries = @(
+            [pscustomobject]@{ ServerAddress = '192.0.2.1'; DohTemplate = 'https://dns.example/dns-query'; AutoUpgrade = $false }
+            [pscustomobject]@{ ServerAddress = '192.0.2.2'; DohTemplate = 'https://dns.example/dns-query'; AutoUpgrade = $true }
+            [pscustomobject]@{ ServerAddress = '192.0.2.3'; DohTemplate = 'https://other.example/dns-query'; AutoUpgrade = $true }
+            [pscustomobject]@{ ServerAddress = '2001:DB8::1'; DohTemplate = 'https://dns.example/dns-query'; AutoUpgrade = $true }
+            [pscustomobject]@{ ServerAddress = '192.0.2.5'; DohTemplate = 'https://dns.example/dns-query'; AutoUpgrade = $true }
+        )
+        $state = @{
+            Protocol = 'DoH'
+            Servers = @('192.0.2.1', '192.0.2.2', '192.0.2.3', '2001:db8::1', '192.0.2.4', '192.0.2.5')
+            Expected = 'https://dns.example/dns-query'
+            Entries = $entries
+            AdapterServers = @('192.0.2.1', '192.0.2.2', '2001:db8::1')
+            InterfaceFlags = @{ '192.0.2.1' = 2; '2001:db8::1' = 4 }
+        }
+
+        $rows = @(Get-EncryptedDnsServerState @state)
+        @($rows.State) | Should -Be @('InUse', 'InUse', 'NotRegistered', 'Registered', 'NotRegistered', 'Registered')
+        @($rows.Registered) | Should -Be @($true, $true, $false, $true, $false, $true)
+
+        $blocked = @(Get-EncryptedDnsServerState @state -Policy ([pscustomobject]@{ DoHPolicy = $null; DohPolicySetting = 1; DotPolicySetting = 0 }))
+        @($blocked.State | Select-Object -Unique) | Should -Be @('BlockedByPolicy')
+        @(Get-EncryptedDnsServerState @state -Policy ([pscustomobject]@{ DoHPolicy = 1 }))[0].State | Should -Be 'BlockedByPolicy'
+
+        Format-EncryptedDnsServerState -Rows $rows[0, 3] | Should -Be '192.0.2.1 (In use), 2001:db8::1 (Registered)'
+        $script:StringResources = @{ 'dnsState.inUse' = 'En uso' }
+        Format-EncryptedDnsServerState -Rows $rows[0] | Should -Be '192.0.2.1 (En uso)'
+        $script:StringResources = @{}
+    }
+
+    It 'finds DoT definitions in any display language and needs the global DoT switch to call them in use' {
+        Mock Get-ItemProperty { $null } -ParameterFilter { $LiteralPath -like '*DohWellKnownServers*' }
+        Mock netsh { $global:LASTEXITCODE = 0; 'Servidor           : 192.0.2.9'; 'Host DoT           : DNS.example:853'; 'Actualizacion auto : si' }
+
+        $entries = @(Get-EncryptedDnsEntries -Protocol DoT -Servers @('192.0.2.9') -Expected 'dns.example:853')
+        $entries.Count | Should -Be 1
+        $state = @{ Protocol = 'DoT'; Servers = @('192.0.2.9'); Expected = 'dns.example:853'; Entries = $entries; AdapterServers = @('192.0.2.9'); InterfaceFlags = @{ '192.0.2.9' = 2 } }
+
+        @(Get-EncryptedDnsServerState @state -GlobalDot $false)[0].State | Should -Be 'Registered'
+        @(Get-EncryptedDnsServerState @state -GlobalDot $true)[0].State | Should -Be 'InUse'
+        @(Get-EncryptedDnsServerState @state -Policy ([pscustomobject]@{ DohPolicySetting = 1; DotPolicySetting = 0 }))[0].State | Should -Be 'InUse'
+
+        Mock Get-ItemProperty { [pscustomobject]@{ EnableDot = 0 } } -ParameterFilter { $Path -like '*\Dnscache\Parameters' }
+        Get-DotGlobalEnabled | Should -BeFalse
+        Should -Invoke netsh -Times 1 -Exactly
+    }
+}
