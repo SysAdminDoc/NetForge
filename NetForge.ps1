@@ -846,6 +846,7 @@ $script:DnsPresets = [ordered]@{
         SecondaryV6 = "2606:4700:4700::1001"
         DoHTemplate = "https://cloudflare-dns.com/dns-query"
         DoTHost = "one.one.one.one:853"
+        Note = "Stops answering in Belgium on January 9, 2027, after a Belgian court order."
         Description = "Privacy-focused, fastest DNS resolver"
         Category = "Public"
         Capabilities = @("ipv4", "ipv6", "doh", "dot", "public")
@@ -879,6 +880,7 @@ $script:DnsPresets = [ordered]@{
         SecondaryV6 = "2620:fe::9"
         DoHTemplate = "https://dns.quad9.net/dns-query"
         DoTHost = "dns.quad9.net:853"
+        Note = "Not available in France since November 24, 2026. Quad9 refuses queries from French IP addresses after a court order there."
         Description = "Security-focused with threat blocking"
         Category = "Security"
         Capabilities = @("ipv4", "ipv6", "doh", "dot", "security")
@@ -890,6 +892,7 @@ $script:DnsPresets = [ordered]@{
         SecondaryV6 = "2620:fe::fe:10"
         DoHTemplate = "https://dns10.quad9.net/dns-query"
         DoTHost = "dns10.quad9.net:853"
+        Note = "Not available in France since November 24, 2026. Quad9 refuses queries from French IP addresses after a court order there."
         Description = "Quad9 without security filtering"
         Category = "Public"
         Capabilities = @("ipv4", "ipv6", "doh", "dot", "public")
@@ -899,6 +902,7 @@ $script:DnsPresets = [ordered]@{
         Secondary = "208.67.220.220"
         PrimaryV6 = "2620:119:35::35"
         SecondaryV6 = "2620:119:53::53"
+        Note = "Not available in Belgium since December 17, 2026, after a Belgian court order."
         Description = "Cisco's reliable DNS service"
         Category = "Public"
         Capabilities = @("ipv4", "ipv6", "public")
@@ -906,6 +910,7 @@ $script:DnsPresets = [ordered]@{
     "OpenDNS FamilyShield" = @{
         Primary = "208.67.222.123"
         Secondary = "208.67.220.123"
+        Note = "Not available in Belgium since December 17, 2026, after a Belgian court order."
         Description = "OpenDNS with adult content blocking"
         Category = "Family"
         Capabilities = @("ipv4", "family")
@@ -1062,6 +1067,7 @@ $script:DnsPresets = [ordered]@{
         Primary = "45.90.28.0"
         Secondary = "45.90.30.0"
         Account = "nextdns"
+        Note = "Enter your NextDNS configuration ID under Account-specific endpoints. Plain IPv4 only uses your settings once you link your IP in NextDNS. DoH, DoT and IPv6 carry the ID."
         Description = "Customizable cloud DNS that uses your own NextDNS configuration ID"
         Category = "Privacy"
         Capabilities = @("ipv4", "privacy")
@@ -2349,6 +2355,7 @@ function Apply-Localization {
                                     <StackPanel>
                                         <TextBlock x:Name="txtSelectedDnsName" Text="Selected DNS" FontSize="14" FontWeight="SemiBold" Foreground="{DynamicResource TextPrimaryBrush}" Margin="0,0,0,8"/>
                                         <TextBlock x:Name="txtSelectedDnsDesc" Text="Description" FontSize="12" Foreground="{DynamicResource TextSecondaryBrush}" Margin="0,0,0,12" TextWrapping="Wrap"/>
+                                        <TextBlock x:Name="txtSelectedDnsNote" FontSize="12" Foreground="{DynamicResource AccentOrangeBrush}" Margin="0,0,0,12" TextWrapping="Wrap" Visibility="Collapsed"/>
                                         <Grid>
                                             <Grid.ColumnDefinitions>
                                                 <ColumnDefinition Width="*"/>
@@ -8610,6 +8617,7 @@ function ConvertFrom-DnsProviderCatalog {
             DoTHost = $dot
             DoQUpstream = $doq
             Account = $account
+            Note = ([string]$provider.Note).Trim()
             Description = $description
             Category = $category
             Capabilities = @($capabilities)
@@ -8900,6 +8908,10 @@ function Update-SelectedDnsDisplay {
     $script:pnlSelectedDns.Visibility = "Visible"
     $script:txtSelectedDnsName.Text = $presetData.Name
     $script:txtSelectedDnsDesc.Text = $presetData.Data.Description
+    # Regional outages and account steps from the catalog's optional Note field.
+    $note = ([string]$presetData.Data.Note).Trim()
+    $script:txtSelectedDnsNote.Text = $note
+    $script:txtSelectedDnsNote.Visibility = if ($note) { "Visible" } else { "Collapsed" }
 
     if ($presetData.Data.Primary -eq "DHCP") {
         $script:txtSelectedDnsPrimary.Text = "Automatic"

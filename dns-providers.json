@@ -1,7 +1,7 @@
 {
     "SchemaVersion":  1,
     "GeneratedFrom":  "NetForge embedded DNS presets",
-    "UpdatedAt":  "2026-12-24T09:00:00-05:00",
+    "UpdatedAt":  "2026-12-24T11:00:00-05:00",
     "Providers":  [
                       {
                           "Name":  "DHCP (Automatic)",
@@ -66,7 +66,8 @@
                                                "doh",
                                                "dot",
                                                "public"
-                                           ]
+                                           ],
+                          "Note":  "Stops answering in Belgium on January 9, 2027, after a Belgian court order."
                       },
                       {
                           "Name":  "Cloudflare Malware Blocking",
@@ -135,7 +136,8 @@
                                                "doh",
                                                "dot",
                                                "security"
-                                           ]
+                                           ],
+                          "Note":  "Not available in France since November 24, 2026. Quad9 refuses queries from French IP addresses after a court order there."
                       },
                       {
                           "Name":  "Quad9 Unsecured",
@@ -158,7 +160,8 @@
                                                "doh",
                                                "dot",
                                                "public"
-                                           ]
+                                           ],
+                          "Note":  "Not available in France since November 24, 2026. Quad9 refuses queries from French IP addresses after a court order there."
                       },
                       {
                           "Name":  "OpenDNS Home",
@@ -179,7 +182,8 @@
                                                "ipv4",
                                                "ipv6",
                                                "public"
-                                           ]
+                                           ],
+                          "Note":  "Not available in Belgium since December 17, 2026, after a Belgian court order."
                       },
                       {
                           "Name":  "OpenDNS FamilyShield",
@@ -198,7 +202,8 @@
                           "Capabilities":  [
                                                "ipv4",
                                                "family"
-                                           ]
+                                           ],
+                          "Note":  "Not available in Belgium since December 17, 2026, after a Belgian court order."
                       },
                       {
                           "Name":  "AdGuard DNS",
@@ -547,7 +552,8 @@
                                                "ipv4",
                                                "privacy"
                                            ],
-                          "Account":  "nextdns"
+                          "Account":  "nextdns",
+                          "Note":  "Enter your NextDNS configuration ID under Account-specific endpoints. Plain IPv4 only uses your settings once you link your IP in NextDNS. DoH, DoT and IPv6 carry the ID."
                       },
                       {
                           "Name":  "Control D",

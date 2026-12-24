@@ -4556,3 +4556,48 @@ Describe 'DNS catalog upkeep' {
         $resolved.DoTHost | Should -Be 'abc123.dns.nextdns.io:853'
     }
 }
+
+Describe 'DNS catalog live check and notes' {
+    BeforeAll {
+        . (Join-Path $script:RepoRoot 'tools\DnsCatalogTools.ps1')
+        Import-NetForgeFunction -Name @(
+            'Test-ValidIP',
+            'Test-ValidIPv4Address',
+            'Test-DohTemplate',
+            'ConvertTo-DotHostValue',
+            'Test-DotHost',
+            'ConvertFrom-DnsProviderCatalog'
+        )
+    }
+
+    It 'lists every address and encrypted endpoint, and leaves unroutable addresses out of the verdict' {
+        $catalog = '{"Providers":[{"Name":"DHCP","IPv4":["DHCP","DHCP"],"Capabilities":["dhcp"]},{"Name":"Plain","IPv4":["192.0.2.1"],"IPv6":["2001:db8::1"],"DoH":"https://dns.example/dns-query","DoT":"dns.example:853","Capabilities":["ipv4","ipv6","doh","dot"]},{"Name":"Sealed","IPv4":["192.0.2.9"],"DoH":"https://sealed.example/dns-query","Capabilities":["ipv4","doh","encrypted-only"]}]}' | ConvertFrom-Json
+
+        $targets = @(Get-DnsCatalogLiveTargets -Catalog $catalog)
+        @($targets | ForEach-Object { "$($_.Kind) $($_.Target)" }) | Should -Be @('UDP 53 192.0.2.1', 'UDP 53 2001:db8::1', 'DoH https://dns.example/dns-query', 'DoT dns.example:853', 'DoH https://sealed.example/dns-query')
+
+        $query = [byte[]](0x4e, 0x46, 1, 0, 0, 1, 0, 0, 0, 0, 0, 0)
+        Get-DnsResponseProblem -Response ([byte[]](0x4e, 0x46, 0x81, 0x83, 0, 1, 0, 0, 0, 0, 0, 0)) -Query $query | Should -Be ''
+        Get-DnsResponseProblem -Response ([byte[]](0x4e, 0x46, 0x81, 0x85, 0, 1, 0, 0, 0, 0, 0, 0)) -Query $query | Should -Match 'REFUSED'
+
+        $report = Format-DnsCatalogLiveReport -Results @(
+            [pscustomobject]@{ Provider = 'Plain'; Kind = 'UDP 53'; Target = '192.0.2.1'; Skipped = $false; Answered = $true; Problem = '' }
+            [pscustomobject]@{ Provider = 'Plain'; Kind = 'UDP 53'; Target = '2001:db8::1'; Skipped = $true; Answered = $false; Problem = 'NO-ROUTE' }
+            [pscustomobject]@{ Provider = 'Plain'; Kind = 'DoT'; Target = 'dns.example:853'; Skipped = $false; Answered = $false; Problem = 'no TCP connection within 5 seconds' }
+        )
+        $report | Should -Match 'Live check: 1 of 2 endpoints answered'
+        $report | Should -Match 'Not checked: 1 address'
+        $report | Should -Match 'Plain DoT dns\.example:853: no TCP connection'
+    }
+
+    It 'carries the regional notes from the catalog into the presets' {
+        $catalog = Get-Content -Raw -LiteralPath (Join-Path $script:RepoRoot 'dns-providers.json') | ConvertFrom-Json
+        $presets = (ConvertFrom-DnsProviderCatalog -Catalog $catalog).Presets
+
+        $presets['Quad9 DNS'].Note | Should -Match 'France'
+        $presets['Quad9 Unsecured'].Note | Should -Match 'France'
+        $presets['OpenDNS Home'].Note | Should -Match 'Belgium since December 17, 2026'
+        $presets['Cloudflare DNS'].Note | Should -Match 'Belgium on January 9, 2027'
+        $presets['Google Public DNS'].Note | Should -BeNullOrEmpty
+    }
+}

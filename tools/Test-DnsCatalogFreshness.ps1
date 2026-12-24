@@ -1,5 +1,12 @@
+<#
+.SYNOPSIS
+Checks dns-providers.json: schema, capability and endpoint consistency, shared addresses, the hash sidecar
+and the table built into NetForge.ps1. -Live also sends one query to every preset address over UDP 53 and
+to every DoH and DoT endpoint, and lists the ones that don't answer.
+#>
 param(
-    [switch]$RegenerateHash
+    [switch]$RegenerateHash,
+    [switch]$Live
 )
 
 $ErrorActionPreference = 'Stop'
@@ -15,7 +22,7 @@ if (-not (Test-Path -LiteralPath $catalogPath)) {
 
 $source = Get-Content -Raw $scriptPath
 $ast = [scriptblock]::Create($source).Ast
-foreach ($functionName in @('Test-ValidIPv4Address', 'Test-ValidIP', 'Test-DohTemplate', 'ConvertTo-DotHostValue', 'Test-DotHost', 'Test-DnsProviderEntry', 'Format-DnsCatalogFreshnessReport', 'ConvertFrom-DnsProviderCatalog', 'Test-DnsCatalogIntegrity', 'Get-FileSha256')) {
+foreach ($functionName in @('Test-ValidIPv4Address', 'Test-ValidIP', 'Test-DohTemplate', 'ConvertTo-DotHostValue', 'Test-DotHost', 'Test-DnsProviderEntry', 'Format-DnsCatalogFreshnessReport', 'ConvertFrom-DnsProviderCatalog', 'Test-DnsCatalogIntegrity', 'Get-FileSha256', 'New-DnsQueryMessage')) {
     $functionAst = $ast.Find({
         param($node)
         $node -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $node.Name -eq $functionName
@@ -61,6 +68,13 @@ if (-not $integrity.IsValid) {
 $report = Format-DnsCatalogFreshnessReport -TotalProviders $providers.Count -Issues $issues -CatalogHash $catalogHash
 Write-Host $report
 
-if ($issues.Count -gt 0) {
+$liveSilent = 0
+if ($Live) {
+    $liveResults = @(Invoke-DnsCatalogLiveCheck -Catalog $catalog)
+    $liveSilent = @($liveResults | Where-Object { -not $_.Answered -and -not $_.Skipped }).Count
+    Write-Host (Format-DnsCatalogLiveReport -Results $liveResults)
+}
+
+if ($issues.Count -gt 0 -or $liveSilent -gt 0) {
     exit 1
 }
