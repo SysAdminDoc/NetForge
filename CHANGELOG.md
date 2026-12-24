@@ -2,22 +2,22 @@
 
 All notable changes to NetForge will be documented in this file.
 
-## Unreleased
+## [v1.59.0] - 2026-12-24
 
 - Fixed: Ping Test, Ping, Traceroute, Continuous Ping, DNS Lookup, Port Scan, MTR, the Reachability Wizard, Latency Histogram, Speed Test, RDAP and the release check show their results again, and their buttons come back when the work ends.
 - Fixed: The status bar keeps refreshing. It used to update once and then stop.
 - Fixed: NetForge no longer crashes when Windows reports a network change, such as a new address or a dropped connection.
 - Fixed: Quick DNS and profile items in the tray menu apply the entry you clicked. They used to run with an empty choice.
-- Fixed: The DNS benchmark lists every server it tested, not only one.
+- Fixed: The DNS benchmark lists every server it tested. It used to show just one.
 - Fixed: WiFi scan, connect and disconnect, plus MAC override and revert, report how they ended and leave their buttons usable.
 - Reliability: Ping stops after 60 seconds and traceroute after 120 if Windows never answers, and the window says so.
 - Fixed: The IP editor no longer keeps the last adapter's address, mask or gateway when you select an adapter that has none, so Apply can't put them on the wrong adapter.
 - Fixed: A disabled adapter shows its real DHCP or static setting.
 - Fixed: After an apply or a restore, the adapter is read again once. It used to repeat every half second and overwrite what you were typing.
-- Removed: DNS presets that no longer work: Freenom World, Alternate DNS, Mullvad DNS, FreeDNS and puntCAT. The Freenom addresses still answer but now belong to a different company.
+- Removed: DNS presets that no longer work (Freenom World, Alternate DNS, Mullvad DNS, FreeDNS and puntCAT). The Freenom addresses still answer but now belong to a different company.
 - Added: A warning in the profile editor when a saved profile uses one of those addresses, and again when you apply it from the window, the tray or the command line.
 - Fixed: UncensoredDNS and LibreDNS only offer encrypted DNS, so their presets now fill in the DoH and DoT details and can't be applied until DoH is registered without a plain DNS fallback. Typing the address yourself or using it in a profile gets the same check.
-- Fixed: The DNS catalog loads from a copy downloaded from GitHub. Its hash only matched files with Windows line endings, so downloads quietly used the older built-in presets.
+- Fixed: The DNS catalog loads from a copy downloaded from GitHub. Its hash only matched files with Windows line endings, so a download fell back to the older built-in presets without saying so.
 - Fixed garbled accents in Spanish text and in profile names. Profile, settings, language and Wi-Fi profile files saved as plain UTF-8 now read correctly on Windows PowerShell 5.1, with or without a byte order mark. Older files saved in your PC's own code page still open too.
 - Fixed NetForge closing itself when you minimized it or chose Hide Window. It now stays in the system tray and opens again from there.
 - Fixed an adapter being left disabled if you closed NetForge while a MAC address change was restarting it.
@@ -31,7 +31,7 @@ All notable changes to NetForge will be documented in this file.
 - The DoH health check uses HTTP/2, so working Quad9 and Hurricane Electric servers no longer show as failed. It also shows which HTTP version was used and checks the DNS answer itself.
 - Full Network Reset saves your firewall rules to a dated backup file first, and stops if it can't. The new Restore Firewall Backup button brings them back.
 - The adapter list updates by itself when you plug in or remove a network adapter, or when one connects or disconnects. Your selection and anything you've typed stay put. Refresh Adapters keeps your selection too.
-- Export All now offers two file types: a full backup, or a shareable copy that leaves out descriptions, auto-apply rules, proxy, printer and mapped drive details. Until now every export held all of it.
+- Export All now offers two file types, a full backup or a shareable copy that leaves out descriptions, auto-apply rules, proxy, printer and mapped drive details. Until now every export held all of it.
 - Import shows how many profiles it will add, skip and reject before it saves anything, with the names and reasons in the diagnostics output.
 - Fixed one settings change wiping the others when settings.json was locked by a sync or backup program. NetForge now saves nothing in that case and tells you why.
 - Fixed the DNS health test, a file import and the static route list replacing newer results in the diagnostics output. Selecting an adapter doesn't touch that box anymore.
@@ -49,7 +49,7 @@ All notable changes to NetForge will be documented in this file.
 - Fixed: Two schedules a few minutes apart no longer get in each other's way, and a scheduled switch waits for a network change that's still running.
 - Fixed: After a switch to DHCP, NetForge checks that Windows took it. If an old address or gateway is still there, the status bar names it.
 - Fixed: Applying IPv4-only DNS servers also clears the IPv6 DNS servers that were set before. The preview lists the ones that go.
-- Fixed: Open programs pick up a system proxy change right away.
+- Fixed: NetForge tells Windows when it changes the system proxy, so programs that are already open can pick up the new setting without a restart.
 - Security: The DoQ proxy needs the full path to dnsproxy.exe, with a Browse button to pick it. NetForge used to run whatever file of that name came first on PATH, with administrator rights.
 - Security: NetForge shows a dnsproxy file's signer and SHA256 before it runs that file for the first time, and warns about versions older than 0.83.1.
 - Added: NetForge keeps the newest 5 packet captures and deletes older ones when a new capture starts. You can change the number, see how much space they take and open the folder.
@@ -57,7 +57,7 @@ All notable changes to NetForge will be documented in this file.
 - Changed: The bundled QR code library is now QRCoder 1.10.0 from its new home. QR codes made by earlier versions still import.
 - Fixed: Applying a profile with mapped drives no longer disconnects every drive it doesn't list. A new "Disconnect other drives" box does that when you want it, and the profile preview shows which drives it would drop.
 - Fixed: Share paths with spaces, like \\server\My Share, are accepted in profile drive lists.
-- Fixed: Drives a profile maps show up in the signed-in user's Explorer. NetForge used to map them in its elevated session, where Explorer can't see them.
+- Fixed: NetForge maps a profile's drives for the signed-in user, the account Explorer runs as. It used to map them in its own elevated session, which Explorer can't see.
 - Added: With Windows Administrator Protection on, NetForge finds your own settings and profiles, sends proxy and drive changes to your account instead of the hidden admin account, and says so once at startup. When a technician elevates with a different admin account, proxy and drive changes also go to the signed-in user.
 - Accessibility: Text in every theme now meets the WCAG AA contrast minimum of 4.5:1. Muted labels are easier to read, and green buttons are a shade darker so their text stands out.
 - Accessibility: Pressing Tab shows a blue outline on the focused control.
@@ -80,6 +80,7 @@ All notable changes to NetForge will be documented in this file.
 - Apply DNS checks the new servers in the background before it asks you to confirm. Servers that don't answer no longer freeze the window for a few seconds.
 - Fixed a release or renew that Windows couldn't finish, like one waiting on a DHCP server that never answered, being reported as done. The status bar now shows the error Windows gave.
 - Auto-apply and the auto-apply inspector no longer stall the window for half a second while they look up the gateway's MAC address.
+- Fixed: When NetForge can't read a dnsproxy file's SHA256, signature or version, its check now says why. The line used to be left out with no explanation. A DoQ proxy error log that can't be read is reported the same way.
 
 ## [v1.58.1] - 2026-09-28
 

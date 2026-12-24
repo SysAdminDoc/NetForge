@@ -2,7 +2,7 @@
 # CONFIGURATION
 # ============================================================================
 $script:AppName = "NetForge"
-$script:AppVersion = "1.58.1"
+$script:AppVersion = "1.59.0"
 function Get-SignedInUserSid {
     # The user who owns Explorer in this session. Empty when there is none (a scheduled task, for example).
     try {
